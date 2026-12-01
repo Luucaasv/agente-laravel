@@ -1,0 +1,89 @@
+# Agente (Laravel)
+
+A chat app for local [Ollama](https://ollama.com) models: a Laravel + Vue
+version of Agente 2.0 (the FastAPI app in `../Agente-2.0`). Each account has
+its own chats, roles and "About me". Built on Laravel's official Vue starter
+kit (Inertia v3, Vue 3 + TypeScript, Tailwind, Fortify auth, Wayfinder).
+
+## Environment
+
+- Windows 11 PC that also runs Ollama (Tailscale name `home-pc`), with an
+  AMD RX 9070 XT (16 GB VRAM). Default model: `gemma4-gpu:latest` (Gemma 4
+  26B-A4B QAT; reads images; thinks before answering).
+- PHP 8.5, Composer and Node come from **Laravel Herd**. Herd serves the app at
+  **http://agente-laravel.test** (nginx + php-cgi), so there's no
+  `artisan serve` to run. `.test` only resolves on this PC.
+- SQLite database at `database/database.sqlite`.
+- PowerShell sessions may need the user PATH reloaded to find Herd's tools:
+  `$env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')`
+
+## Commands
+
+| Task | Command |
+|---|---|
+| Everything CI runs (format, lint, types, PHPStan, tests) | `composer ci:check` |
+| Tests only | `php artisan test --compact` |
+| Fix PHP style | `vendor/bin/pint` |
+| Fix front-end format/lint | `npx vp check --fix` |
+| Front-end type check | `npx vue-tsc --noEmit` |
+| Build assets (what Herd serves) | `npm run build` |
+| Live-reload front end | `npm run dev` (writes `public/hot`; while it runs, pages load scripts from Vite on port 5173) |
+| Regenerate typed route helpers after changing routes | `php artisan wayfinder:generate --with-form` |
+| Migrate | `php artisan migrate` |
+
+Run `composer ci:check` before calling work done. PHPStan must stay at 0
+errors: fix the cause (e.g. relation generics `@return HasMany<Chat, $this>`,
+`config()->string()`, `$request->integer()`), don't suppress.
+
+## Layout
+
+- `app/Http/Controllers/ChatController.php`: chat page, model list,
+  `POST /chat/stream` (NDJSON streaming), rename and delete.
+- `app/Http/Controllers/PresetController.php`: Roles page (CRUD).
+- `app/Services/Ollama.php`: HTTP client for Ollama (`/api/tags`,
+  `/api/show` with cached capabilities, streaming `/api/chat`).
+- `app/Support/SystemPrompt.php`: builds the system message (role, then
+  "## The user" with name + About me) and drops blank `Label:` template lines.
+- Models: `Chat` (ULID ids), `Message`, `Preset` (= a "role" in the UI),
+  `User` (+ `about`). Migration: `database/migrations/2026_12_01_000001_create_agente_tables.php`.
+- Front end: `resources/js/pages/chat/Index.vue`,
+  `resources/js/pages/roles/Index.vue`, `resources/js/components/chat/*`,
+  `resources/js/lib/http.ts` (`csrfFetch`, `readNdjson`),
+  `resources/js/lib/markdown.ts` (marked + DOMPurify), `resources/js/types/chat.ts`.
+- Tests: `tests/Feature/ChatTest.php`, `tests/Feature/RolesTest.php`,
+  `tests/Unit/SystemPromptTest.php`. Ollama is faked with `Http::fake()`.
+
+## Things that matter
+
+- **Streaming under Herd**: `relay()` in `ChatController` calls
+  `set_time_limit(0)`, because Herd's `max_execution_time` is 30 s and on Windows
+  that's wall-clock time. It flushes each line with
+  `if (ob_get_level() > 0) ob_flush(); flush();`, because Herd's php.ini has
+  `output_buffering = 4096`. It also sends `X-Accel-Buffering: no` for nginx.
+  Don't replace this with `ob_end_flush()` loops, which break
+  `TestResponse::streamedContent()`.
+- **Stop button**: the client aborts the fetch. The server keeps running
+  (`ignore_user_abort(true)`), notices the disconnect, and saves the partial reply
+  with `stats.stopped = true`.
+- **Failed replies**: if nothing came back, the user's message is deleted
+  (or the whole chat, if it was new). The client puts the text back in the
+  box.
+- **Greeting**: shown client-side on an empty chat. The server saves it as
+  the first assistant message when the first message is sent.
+- **Don't send `num_ctx`** or other load-time options to Ollama. The model's
+  own settings define them, and a different value makes Ollama reload the
+  model on every request.
+- **System prompt wording** for the user section was tested in Agente 2.0
+  (23/23 correct). Shorter wordings made the model say "you didn't tell me your
+  name". Keep it unless you re-test.
+- **Ownership**: always look up chats and roles through the user's relations
+  (`$user->chats()->findOrFail()`), so other accounts get a 404.
+- **Email verification is disabled** (no `MustVerifyEmail`, Fortify feature
+  removed): there's no mail server at home.
+- `/` and `/dashboard` redirect to `/chat`. The `dashboard` route name stays
+  because Fortify redirects there after login.
+
+## Not done yet (second pass)
+
+Images/vision switching, "Use template" buttons and paste warnings (as in
+Agente 2.0), access from the phone over Tailscale (`.test` is local only).

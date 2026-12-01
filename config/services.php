@@ -35,4 +35,15 @@ return [
         ],
     ],
 
+    'ollama' => [
+        // The Ollama server (127.0.0.1 when it runs on this PC).
+        'url' => env('OLLAMA_URL', 'http://127.0.0.1:11434'),
+
+        // Model picked for new chats.
+        'default_model' => env('OLLAMA_MODEL', 'gemma4-gpu:latest'),
+
+        // Seconds to wait for the next piece of a reply before giving up.
+        'timeout' => (int) env('OLLAMA_TIMEOUT', 600),
+    ],
+
 ];

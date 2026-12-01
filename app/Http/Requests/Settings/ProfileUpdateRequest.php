@@ -28,6 +28,10 @@ class ProfileUpdateRequest extends FormRequest
      */
     public function rules(): array
     {
-        return $this->profileRules($this->user()->id);
+        return [
+            ...$this->profileRules($this->user()->id),
+            // What the model should know about this person.
+            'about' => ['nullable', 'string', 'max:4000'],
+        ];
     }
 }

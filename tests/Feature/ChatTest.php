@@ -1,0 +1,177 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Chat;
+use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Request as HttpRequest;
+use Illuminate\Support\Facades\Http;
+use Tests\TestCase;
+
+class ChatTest extends TestCase
+{
+    use RefreshDatabase;
+
+    /**
+     * A streamed Ollama reply ("Hello there!") as NDJSON.
+     */
+    private function fakeOllamaReply(string $content = 'Hello there!'): void
+    {
+        $words = preg_split('/(?<= )/', $content);
+        $lines = [json_encode(['message' => ['role' => 'assistant', 'content' => '', 'thinking' => 'Hmm.'], 'done' => false])];
+
+        foreach ($words as $word) {
+            $lines[] = json_encode(['message' => ['role' => 'assistant', 'content' => $word], 'done' => false]);
+        }
+
+        $lines[] = json_encode(['message' => ['role' => 'assistant', 'content' => ''], 'done' => true, 'eval_count' => 12, 'eval_duration' => 400000000]);
+
+        Http::fake(['*/api/chat' => Http::response(implode("\n", $lines)."\n")]);
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    private function lines(string $ndjson): array
+    {
+        return array_map(fn ($line) => json_decode($line, true), array_values(array_filter(explode("\n", $ndjson))));
+    }
+
+    public function test_guests_are_sent_to_login(): void
+    {
+        $this->get('/')->assertRedirect('/chat');
+        $this->get(route('chat.index'))->assertRedirect(route('login'));
+    }
+
+    public function test_chat_page_opens(): void
+    {
+        $this->actingAs(User::factory()->create())
+            ->get(route('chat.index'))
+            ->assertOk();
+    }
+
+    public function test_sending_a_message_streams_and_saves_the_reply(): void
+    {
+        $this->fakeOllamaReply();
+        $user = User::factory()->create(['name' => 'Rafael', 'about' => "Where I live: Curitiba\nThings to avoid: "]);
+        $preset = $user->presets()->create(['name' => 'Pirate', 'instructions' => 'You are a pirate.', 'greeting' => 'Ahoy!']);
+
+        $response = $this->actingAs($user)->post(route('chat.stream'), [
+            'model' => 'gemma4-gpu:latest',
+            'preset_id' => $preset->id,
+            'message' => 'What is my name?',
+        ]);
+
+        $response->assertOk();
+        $lines = $this->lines($response->streamedContent());
+
+        $this->assertSame('chat', $lines[0]['type']);
+        $this->assertSame('done', end($lines)['type']);
+        $this->assertSame('Hello there!', implode('', array_column(array_filter($lines, fn ($l) => $l['type'] === 'delta'), 'content')));
+
+        $chat = Chat::firstOrFail();
+        $this->assertSame('What is my name?', $chat->title);
+        $this->assertSame(
+            [['assistant', 'Ahoy!'], ['user', 'What is my name?'], ['assistant', 'Hello there!']],
+            $chat->messages->map(fn ($m) => [$m->role, $m->content])->all(),
+        );
+        $this->assertSame('Hmm.', $chat->messages->last()->thinking);
+        $this->assertSame(12, $chat->messages->last()->stats['tokens']);
+
+        // The system prompt has the role and who the user is; blank
+        // template lines ("Things to avoid:") are left out. The greeting is
+        // sent as the model's first message.
+        Http::assertSent(function (HttpRequest $request) {
+            $messages = $request['messages'];
+            $system = $messages[0]['content'];
+
+            return $messages[0]['role'] === 'system'
+                && str_contains($system, 'You are a pirate.')
+                && str_contains($system, 'Their name is Rafael.')
+                && str_contains($system, 'Where I live: Curitiba')
+                && ! str_contains($system, 'Things to avoid')
+                && $messages[1] === ['role' => 'assistant', 'content' => 'Ahoy!']
+                && ! isset($request['options']);
+        });
+    }
+
+    public function test_follow_up_messages_include_the_history(): void
+    {
+        $this->fakeOllamaReply('Second answer');
+        $user = User::factory()->create();
+        $chat = $user->chats()->create(['title' => 'Old', 'model' => 'gemma4-gpu:latest']);
+        $chat->messages()->create(['role' => 'user', 'content' => 'First question']);
+        $chat->messages()->create(['role' => 'assistant', 'content' => 'First answer']);
+
+        $this->actingAs($user)->post(route('chat.stream'), [
+            'chat_id' => $chat->id,
+            'model' => 'gemma4-gpu:latest',
+            'message' => 'Second question',
+        ])->streamedContent();
+
+        $this->assertSame(4, $chat->messages()->count());
+        $this->assertSame('Old', $chat->fresh()->title);
+
+        Http::assertSent(fn (HttpRequest $r) => array_column($r['messages'], 'content') === [
+            $r['messages'][0]['content'], 'First question', 'First answer', 'Second question',
+        ]);
+    }
+
+    public function test_an_ollama_error_is_reported_and_nothing_is_kept(): void
+    {
+        Http::fake(['*/api/chat' => Http::response(['error' => "model 'nope' not found"], 404)]);
+        $user = User::factory()->create();
+
+        $content = $this->actingAs($user)->post(route('chat.stream'), [
+            'model' => 'nope',
+            'message' => 'Hi',
+        ])->streamedContent();
+
+        $last = last($this->lines($content));
+        $this->assertSame('error', $last['type']);
+        $this->assertStringContainsString("model 'nope' not found", $last['message']);
+        $this->assertSame(0, Chat::count());
+    }
+
+    public function test_blank_and_missing_messages_are_rejected(): void
+    {
+        $user = User::factory()->create();
+
+        $this->actingAs($user)->postJson(route('chat.stream'), ['model' => 'x', 'message' => '   '])
+            ->assertUnprocessable()->assertJsonValidationErrors('message');
+        $this->actingAs($user)->postJson(route('chat.stream'), ['model' => 'x'])
+            ->assertUnprocessable()->assertJsonValidationErrors('message');
+    }
+
+    public function test_chats_can_be_renamed_and_deleted(): void
+    {
+        $user = User::factory()->create();
+        $chat = $user->chats()->create(['title' => 'Old', 'model' => 'm']);
+
+        $this->actingAs($user)->patch(route('chat.update', $chat->id), ['title' => '  New name '])->assertRedirect();
+        $this->assertSame('New name', $chat->fresh()->title);
+
+        $this->actingAs($user)->delete(route('chat.destroy', $chat->id))->assertRedirect();
+        $this->assertNull($chat->fresh());
+    }
+
+    public function test_other_peoples_chats_and_roles_are_off_limits(): void
+    {
+        $owner = User::factory()->create();
+        $chat = $owner->chats()->create(['title' => 'Private', 'model' => 'm']);
+        $preset = $owner->presets()->create(['name' => 'Mine']);
+        $other = User::factory()->create();
+
+        $this->actingAs($other)->get(route('chat.show', $chat->id))->assertNotFound();
+        $this->actingAs($other)->patch(route('chat.update', $chat->id), ['title' => 'x'])->assertNotFound();
+        $this->actingAs($other)->delete(route('chat.destroy', $chat->id))->assertNotFound();
+        $this->actingAs($other)->post(route('chat.stream'), ['chat_id' => $chat->id, 'model' => 'm', 'message' => 'hi'])->assertNotFound();
+        $this->actingAs($other)->post(route('chat.stream'), ['preset_id' => $preset->id, 'model' => 'm', 'message' => 'hi'])->assertNotFound();
+        $this->actingAs($other)->put(route('roles.update', $preset), ['name' => 'x'])->assertNotFound();
+        $this->actingAs($other)->delete(route('roles.destroy', $preset))->assertNotFound();
+
+        $this->assertSame('Private', $chat->fresh()->title);
+        $this->assertSame('Mine', $preset->fresh()->name);
+    }
+}

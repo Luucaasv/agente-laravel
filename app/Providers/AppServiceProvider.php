@@ -3,6 +3,7 @@
 namespace App\Providers;
 
 use Carbon\CarbonImmutable;
+use Illuminate\Foundation\DevCommands;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\ServiceProvider;
@@ -24,6 +25,12 @@ class AppServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->configureDefaults();
+
+        // `php artisan dev` (also started by Herd's dev tools) normally runs
+        // `php artisan serve` on port 8000. Herd's nginx already serves this
+        // app at http://agente-laravel.test, and port 8000 belongs to
+        // Agente 2.0, so leave the extra server out.
+        DevCommands::except('server');
     }
 
     /**

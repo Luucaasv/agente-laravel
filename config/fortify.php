@@ -163,7 +163,7 @@ return [
     'features' => [
         Features::registration(),
         Features::resetPasswords(),
-        Features::emailVerification(),
+        // Email verification is off: there's no mail server at home.
         Features::twoFactorAuthentication([
             'confirm' => true,
             'confirmPassword' => true,

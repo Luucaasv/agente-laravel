@@ -1,0 +1,278 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\Chat;
+use App\Models\Message;
+use App\Models\User;
+use App\Services\Ollama;
+use App\Support\SystemPrompt;
+use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
+use Inertia\Inertia;
+use Inertia\Response;
+use Symfony\Component\HttpFoundation\StreamedResponse;
+use Throwable;
+
+class ChatController extends Controller
+{
+    /**
+     * An empty chat, ready for the first message.
+     */
+    public function index(Request $request): Response
+    {
+        return $this->page($request->user(), null);
+    }
+
+    public function show(Request $request, string $chat): Response
+    {
+        return $this->page($request->user(), $this->ownedChat($request, $chat));
+    }
+
+    /**
+     * Installed models, loaded by the page after it opens so a slow or
+     * stopped Ollama doesn't delay the page itself.
+     */
+    public function models(): JsonResponse
+    {
+        try {
+            return response()->json([
+                'models' => Ollama::fromConfig()->models(),
+                'default' => config('services.ollama.default_model'),
+            ]);
+        } catch (ConnectionException $exception) {
+            return response()->json(['message' => 'Could not reach Ollama at '.config('services.ollama.url').'.'], 502);
+        } catch (Throwable $exception) {
+            return response()->json(['message' => $exception->getMessage()], 502);
+        }
+    }
+
+    /**
+     * Sends a message and streams the reply back as newline-delimited JSON:
+     *   {"type":"chat","chat":{...}}           which chat this went to
+     *   {"type":"delta","content":"...","thinking":"..."}   as it arrives
+     *   {"type":"done","message":{...}}        the saved reply
+     *   {"type":"error","message":"..."}       if something went wrong
+     */
+    public function stream(Request $request): StreamedResponse
+    {
+        $user = $request->user();
+
+        $data = $request->validate([
+            'chat_id' => ['nullable', 'string'],
+            'model' => ['required', 'string', 'max:200'],
+            'preset_id' => ['nullable', 'integer'],
+            'message' => ['required', 'string', 'max:20000', 'regex:/\S/'],
+        ]);
+
+        // Only the user's own roles are found; anyone else's gives a 404.
+        $preset = $request->filled('preset_id')
+            ? $user->presets()->findOrFail($request->integer('preset_id'))
+            : null;
+
+        $isNew = empty($data['chat_id']);
+
+        if ($isNew) {
+            $chat = $user->chats()->create([
+                'title' => Chat::titleFrom($data['message']),
+                'model' => $data['model'],
+                'preset_id' => $preset?->id,
+            ]);
+
+            // The role's greeting becomes the chat's first message, so the
+            // model sees what it "said" before the user wrote.
+            if ($preset && trim($preset->greeting ?? '') !== '') {
+                $chat->messages()->create(['role' => 'assistant', 'content' => trim($preset->greeting)]);
+            }
+        } else {
+            $chat = $this->ownedChat($request, $data['chat_id']);
+            $chat->update(['model' => $data['model'], 'preset_id' => $preset?->id]);
+        }
+
+        $userMessage = $chat->messages()->create(['role' => 'user', 'content' => $data['message']]);
+
+        $history = [['role' => 'system', 'content' => SystemPrompt::build($preset, $user)]];
+
+        foreach ($chat->messages()->get() as $message) {
+            $history[] = ['role' => $message->role, 'content' => $message->content];
+        }
+
+        return response()->stream(
+            fn () => $this->relay($chat, $userMessage, $isNew, $data['model'], $history),
+            200,
+            [
+                'Content-Type' => 'application/x-ndjson',
+                'Cache-Control' => 'no-cache',
+                // Stop nginx (Herd) from holding the reply back until it's done.
+                'X-Accel-Buffering' => 'no',
+            ],
+        );
+    }
+
+    public function update(Request $request, string $chat): RedirectResponse
+    {
+        $data = $request->validate(['title' => ['required', 'string', 'max:80', 'regex:/\S/']]);
+
+        $this->ownedChat($request, $chat)->update(['title' => trim($data['title'])]);
+
+        return back();
+    }
+
+    public function destroy(Request $request, string $chat): RedirectResponse
+    {
+        $chat = $this->ownedChat($request, $chat);
+        $chat->delete();
+
+        // If the chat that was deleted is the one on screen, go to a new chat.
+        if (str_contains(url()->previous(), $chat->id)) {
+            return to_route('chat.index');
+        }
+
+        return back();
+    }
+
+    /**
+     * Runs inside the streamed response: forwards Ollama's reply as it
+     * arrives and saves it at the end.
+     *
+     * @param  list<array{role: string, content: string}>  $history
+     */
+    private function relay(Chat $chat, Message $userMessage, bool $isNew, string $model, array $history): void
+    {
+        // Keep going if the browser disconnects ("Stop"), so the part of the
+        // reply written so far can still be saved.
+        ignore_user_abort(true);
+
+        // A long reply can take minutes. On Windows max_execution_time counts
+        // real time, so the default 30 seconds would cut answers off.
+        set_time_limit(0);
+
+        $send = function (array $line): bool {
+            echo json_encode($line, JSON_UNESCAPED_UNICODE)."\n";
+
+            // Send each piece right away (same as Laravel's own streams).
+            if (ob_get_level() > 0) {
+                ob_flush();
+            }
+
+            flush();
+
+            return connection_aborted() === 0;
+        };
+
+        $send(['type' => 'chat', 'chat' => $this->chatSummary($chat)]);
+
+        $content = '';
+        $thinking = '';
+        $stats = [];
+        $stopped = false;
+        $error = null;
+
+        try {
+            foreach (Ollama::fromConfig()->streamChat($model, $history) as $chunk) {
+                $piece = $chunk['message']['content'] ?? '';
+                $thought = $chunk['message']['thinking'] ?? '';
+
+                $content .= $piece;
+                $thinking .= $thought;
+
+                if (! empty($chunk['done'])) {
+                    $stats = [
+                        'tokens' => $chunk['eval_count'] ?? null,
+                        'seconds' => isset($chunk['eval_duration']) ? round($chunk['eval_duration'] / 1e9, 2) : null,
+                    ];
+                }
+
+                if (($piece !== '' || $thought !== '') && ! $send(['type' => 'delta', 'content' => $piece, 'thinking' => $thought])) {
+                    $stopped = true;
+                    break;
+                }
+            }
+        } catch (ConnectionException) {
+            $error = 'Could not reach Ollama at '.config('services.ollama.url').'.';
+        } catch (Throwable $exception) {
+            $error = $exception->getMessage();
+        }
+
+        if (trim($content) === '') {
+            // Nothing came back: undo this message so it can simply be sent
+            // again (and drop the chat if it was only just created).
+            $isNew ? $chat->delete() : $userMessage->delete();
+
+            $send(['type' => 'error', 'message' => $error ?? ($stopped ? 'Stopped.' : 'The model sent an empty reply.')]);
+
+            return;
+        }
+
+        $reply = $chat->messages()->create([
+            'role' => 'assistant',
+            'content' => $content,
+            'thinking' => $thinking !== '' ? $thinking : null,
+            'model' => $model,
+            'stats' => array_filter([...$stats, 'stopped' => $stopped ?: null, 'error' => $error]),
+        ]);
+
+        $chat->touch();
+
+        $send(['type' => 'done', 'message' => $this->messageData($reply)]);
+    }
+
+    /**
+     * @return Collection<int, Chat>
+     */
+    private function history(User $user)
+    {
+        return $user->chats()->latest('updated_at')->get(['id', 'title', 'updated_at']);
+    }
+
+    private function page(User $user, ?Chat $chat): Response
+    {
+        return Inertia::render('chat/Index', [
+            'chat' => $chat ? $this->chatSummary($chat) : null,
+            'messages' => $chat
+                ? $chat->messages()->get()->map(fn (Message $m) => $this->messageData($m))
+                : [],
+            'chats' => $this->history($user)->map(fn (Chat $c) => $this->chatSummary($c)),
+            'presets' => $user->presets()->orderBy('name')->get(['id', 'name', 'greeting']),
+            'defaultModel' => config('services.ollama.default_model'),
+        ]);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function chatSummary(Chat $chat): array
+    {
+        return [
+            'id' => $chat->id,
+            'title' => $chat->title,
+            'model' => $chat->model,
+            'preset_id' => $chat->preset_id,
+            'updated_at' => $chat->updated_at?->toIso8601String(),
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function messageData(Message $message): array
+    {
+        return [
+            'id' => $message->id,
+            'role' => $message->role,
+            'content' => $message->content,
+            'thinking' => $message->thinking,
+            'model' => $message->model,
+            'stats' => $message->stats,
+        ];
+    }
+
+    private function ownedChat(Request $request, string $id): Chat
+    {
+        // Only the owner's chats are found; anyone else gets a 404.
+        return $request->user()->chats()->findOrFail($id);
+    }
+}
