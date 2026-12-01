@@ -14,22 +14,40 @@ kit (Inertia v3, Vue 3 + TypeScript, Tailwind, Fortify auth, Wayfinder).
   **http://agente-laravel.test** (nginx + php-cgi), so there's no
   `artisan serve` to run. `.test` only resolves on this PC.
 - SQLite database at `database/database.sqlite`.
+- **Phone / other devices**: **http://home-pc:8080** (tailnet only). Two
+  settings on this PC, not in the repo, make that work:
+    - Tailscale Serve: `tailscale serve --bg --http=8080 http://agente-laravel.test:80`.
+      Check it with `tailscale serve status`; turn it off with
+      `tailscale serve --http=8080 off`.
+    - Herd's `~\.config\herd\config\valet\config.json` has
+      `"default": "C:\\Users\\USER\\Documents\\GitHub\\agente-laravel"`. Tailscale
+      passes the original `Host: home-pc:8080`, and without a default site Herd
+      answers unknown hosts with 404. A backup of the earlier file is next to it
+      (`config.json.bak-before-default-site`).
+    - Plain HTTP (Tailscale encrypts it), so passkeys don't work there; use the
+      password.
+- **Herd's dev tools start `php artisan dev` by themselves** (Vite + queue).
+  `AppServiceProvider` removes `artisan serve` from it (port 8000 is Agente
+  2.0's), and serves built assets to any host other than `APP_URL`'s. Vite's
+  `[::1]:5173` URLs only work on this PC, so the phone always gets
+  `public/build`. **Run `npm run build` after front-end changes**, or the phone
+  shows the old version.
 - PowerShell sessions may need the user PATH reloaded to find Herd's tools:
   `$env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')`
 
 ## Commands
 
-| Task | Command |
-|---|---|
-| Everything CI runs (format, lint, types, PHPStan, tests) | `composer ci:check` |
-| Tests only | `php artisan test --compact` |
-| Fix PHP style | `vendor/bin/pint` |
-| Fix front-end format/lint | `npx vp check --fix` |
-| Front-end type check | `npx vue-tsc --noEmit` |
-| Build assets (what Herd serves) | `npm run build` |
-| Live-reload front end | `npm run dev` (writes `public/hot`; while it runs, pages load scripts from Vite on port 5173) |
-| Regenerate typed route helpers after changing routes | `php artisan wayfinder:generate --with-form` |
-| Migrate | `php artisan migrate` |
+| Task                                                     | Command                                                                                       |
+| -------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Everything CI runs (format, lint, types, PHPStan, tests) | `composer ci:check`                                                                           |
+| Tests only                                               | `php artisan test --compact`                                                                  |
+| Fix PHP style                                            | `vendor/bin/pint`                                                                             |
+| Fix front-end format/lint                                | `npx vp check --fix`                                                                          |
+| Front-end type check                                     | `npx vue-tsc --noEmit`                                                                        |
+| Build assets (what Herd serves)                          | `npm run build`                                                                               |
+| Live-reload front end                                    | `npm run dev` (writes `public/hot`; while it runs, pages load scripts from Vite on port 5173) |
+| Regenerate typed route helpers after changing routes     | `php artisan wayfinder:generate --with-form`                                                  |
+| Migrate                                                  | `php artisan migrate`                                                                         |
 
 Run `composer ci:check` before calling work done. PHPStan must stay at 0
 errors: fix the cause (e.g. relation generics `@return HasMany<Chat, $this>`,
