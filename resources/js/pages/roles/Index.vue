@@ -4,6 +4,7 @@ import { Plus } from '@lucide/vue';
 import { computed, ref, watch } from 'vue';
 import PresetController from '@/actions/App/Http/Controllers/PresetController';
 import Heading from '@/components/Heading.vue';
+import ImportFromAgente from '@/components/ImportFromAgente.vue';
 import InputError from '@/components/InputError.vue';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -139,6 +140,8 @@ const textareaClass =
             >
                 No roles yet.
             </p>
+
+            <ImportFromAgente class="mt-4" />
         </aside>
 
         <form

@@ -35,6 +35,16 @@ export type Preset = PresetOption & {
     context: string | null;
 };
 
+/** Who the model is talking to (Agente 2.0's "users"). */
+export type UserPresetOption = {
+    id: number;
+    name: string;
+};
+
+export type UserPreset = UserPresetOption & {
+    about: string | null;
+};
+
 export type OllamaModel = {
     name: string;
     size: number | null;

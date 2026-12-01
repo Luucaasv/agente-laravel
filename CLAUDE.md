@@ -14,16 +14,23 @@ kit (Inertia v3, Vue 3 + TypeScript, Tailwind, Fortify auth, Wayfinder).
   **http://agente-laravel.test** (nginx + php-cgi), so there's no
   `artisan serve` to run. `.test` only resolves on this PC.
 - SQLite database at `database/database.sqlite`.
-- **Phone / other devices**: **http://home-pc:8080** (tailnet only). Two
-  settings on this PC, not in the repo, make that work:
-    - Tailscale Serve: `tailscale serve --bg --http=8080 http://agente-laravel.test:80`.
-      Check it with `tailscale serve status`; turn it off with
-      `tailscale serve --http=8080 off`.
+- **Phone / other devices**: **http://home-pc:8080**, or
+  `http://100.75.185.31:8080` / `http://home-pc.tailfa3b98.ts.net:8080`
+  (tailnet only). Two settings on this PC, not in the repo, make that work:
+    - Tailscale Serve as plain TCP forwarding:
+      `tailscale serve --bg --tcp=8080 tcp://127.0.0.1:80`. Check it with
+      `tailscale serve status`; turn it off with `tailscale serve --tcp=8080 off`.
+      Don't use `--http=8080`: that mode only answers requests addressed to
+      the node's names, so the IP gets Tailscale's own "404 page not found".
     - Herd's `~\.config\herd\config\valet\config.json` has
-      `"default": "C:\\Users\\USER\\Documents\\GitHub\\agente-laravel"`. Tailscale
-      passes the original `Host: home-pc:8080`, and without a default site Herd
-      answers unknown hosts with 404. A backup of the earlier file is next to it
-      (`config.json.bak-before-default-site`).
+      `"default": "C:\\Users\\USER\\Documents\\GitHub\\agente-laravel"`.
+      Requests keep their original `Host` (`home-pc:8080`, the IP, ...), and
+      without a default site Herd answers unknown hosts with 404. A backup of
+      the earlier file is next to it (`config.json.bak-before-default-site`).
+    - If a browser on another device can't find `home-pc`
+      (`DNS_PROBE_FINISHED_NXDOMAIN`), Chrome's "Use secure DNS" is probably
+      bypassing Tailscale's MagicDNS. Use the IP, or set secure DNS to "With
+      your current service provider".
     - Plain HTTP (Tailscale encrypts it), so passkeys don't work there; use the
       password.
 - **Herd's dev tools start `php artisan dev` by themselves** (Vite + queue).
@@ -58,6 +65,14 @@ errors: fix the cause (e.g. relation generics `@return HasMany<Chat, $this>`,
 - `app/Http/Controllers/ChatController.php`: chat page, model list,
   `POST /chat/stream` (NDJSON streaming), rename and delete.
 - `app/Http/Controllers/PresetController.php`: Roles page (CRUD).
+- `app/Http/Controllers/UserPresetController.php`: Users page. User presets
+  (name + about) are picked from the chat's "User" menu (remembered per
+  device in localStorage); "Me" uses the account's name and About me.
+- `app/Http/Controllers/AgenteImportController.php`: imports Agente 2.0's
+  `presets.json` (roles) and `users.json` (users). Files are recognised by
+  their contents; existing names (case-insensitive) and over-limit entries are
+  skipped. UI: `resources/js/components/ImportFromAgente.vue` on the Roles and
+  Users pages.
 - `app/Services/Ollama.php`: HTTP client for Ollama (`/api/tags`,
   `/api/show` with cached capabilities, streaming `/api/chat`).
 - `app/Support/SystemPrompt.php`: builds the system message (role, then

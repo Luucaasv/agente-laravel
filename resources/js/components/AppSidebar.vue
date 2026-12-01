@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { Link } from '@inertiajs/vue3';
-import { MessageSquare, UserRoundCog } from '@lucide/vue';
+import { MessageSquare, UserRoundCog, Users } from '@lucide/vue';
 import ChatController from '@/actions/App/Http/Controllers/ChatController';
 import PresetController from '@/actions/App/Http/Controllers/PresetController';
+import UserPresetController from '@/actions/App/Http/Controllers/UserPresetController';
 import AppLogo from '@/components/AppLogo.vue';
 import NavMain from '@/components/NavMain.vue';
 import NavUser from '@/components/NavUser.vue';
@@ -27,6 +28,11 @@ const mainNavItems: NavItem[] = [
         title: 'Roles',
         href: PresetController.index(),
         icon: UserRoundCog,
+    },
+    {
+        title: 'Users',
+        href: UserPresetController.index(),
+        icon: Users,
     },
 ];
 </script>

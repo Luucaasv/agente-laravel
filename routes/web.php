@@ -1,7 +1,9 @@
 <?php
 
+use App\Http\Controllers\AgenteImportController;
 use App\Http\Controllers\ChatController;
 use App\Http\Controllers\PresetController;
+use App\Http\Controllers\UserPresetController;
 use Illuminate\Support\Facades\Route;
 
 // The app is the chat: send visitors there (guests get the login page).
@@ -24,6 +26,15 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::post('roles', [PresetController::class, 'store'])->name('roles.store');
     Route::put('roles/{preset}', [PresetController::class, 'update'])->name('roles.update');
     Route::delete('roles/{preset}', [PresetController::class, 'destroy'])->name('roles.destroy');
+
+    Route::get('users', [UserPresetController::class, 'index'])->name('users.index');
+    Route::post('users', [UserPresetController::class, 'store'])->name('users.store');
+    Route::put('users/{userPreset}', [UserPresetController::class, 'update'])->name('users.update');
+    Route::delete('users/{userPreset}', [UserPresetController::class, 'destroy'])->name('users.destroy');
+
+    Route::post('import/agente', [AgenteImportController::class, 'store'])
+        ->middleware('throttle:10,1')
+        ->name('import.agente');
 });
 
 require __DIR__.'/settings.php';

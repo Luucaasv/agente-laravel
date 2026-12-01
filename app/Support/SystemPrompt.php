@@ -4,13 +4,18 @@ namespace App\Support;
 
 use App\Models\Preset;
 use App\Models\User;
+use App\Models\UserPreset;
 
 /**
  * Builds the system message: the chosen role, then who the user is.
  */
 class SystemPrompt
 {
-    public static function build(?Preset $preset, User $user): string
+    /**
+     * @param  UserPreset|null  $userPreset  Who is talking, if picked in the chat;
+     *                                       otherwise the account's own name and About me.
+     */
+    public static function build(?Preset $preset, User $user, ?UserPreset $userPreset = null): string
     {
         $parts = [];
 
@@ -27,7 +32,9 @@ class SystemPrompt
             }
         }
 
-        $parts[] = self::aboutUser($user);
+        $parts[] = $userPreset
+            ? self::aboutUser($userPreset->name, $userPreset->about)
+            : self::aboutUser($user->name, $user->about);
 
         return implode("\n\n", $parts);
     }
@@ -37,15 +44,13 @@ class SystemPrompt
      * person and saying who "I"/"me" refers to stops the model from
      * claiming it doesn't know the user's name.
      */
-    private static function aboutUser(User $user): string
+    private static function aboutUser(string $name, ?string $notes): string
     {
-        $name = $user->name;
-
         $text = "## The user\n"
             ."You are chatting with a person named {$name}. When they say "
             ."\"I\", \"me\" or \"my\", they mean {$name}. Their name is {$name}.";
 
-        $about = self::dropEmptyTemplateLines($user->about ?? '');
+        $about = self::dropEmptyTemplateLines($notes ?? '');
 
         if ($about !== '') {
             $text .= "\nThe notes below describe {$name} (the user), not you:\n{$about}";

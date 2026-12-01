@@ -65,12 +65,18 @@ class ChatController extends Controller
             'chat_id' => ['nullable', 'string'],
             'model' => ['required', 'string', 'max:200'],
             'preset_id' => ['nullable', 'integer'],
+            'user_preset_id' => ['nullable', 'integer'],
             'message' => ['required', 'string', 'max:20000', 'regex:/\S/'],
         ]);
 
-        // Only the user's own roles are found; anyone else's gives a 404.
+        // Only the user's own roles and user presets are found; anyone
+        // else's gives a 404.
         $preset = $request->filled('preset_id')
             ? $user->presets()->findOrFail($request->integer('preset_id'))
+            : null;
+
+        $userPreset = $request->filled('user_preset_id')
+            ? $user->userPresets()->findOrFail($request->integer('user_preset_id'))
             : null;
 
         $isNew = empty($data['chat_id']);
@@ -94,7 +100,7 @@ class ChatController extends Controller
 
         $userMessage = $chat->messages()->create(['role' => 'user', 'content' => $data['message']]);
 
-        $history = [['role' => 'system', 'content' => SystemPrompt::build($preset, $user)]];
+        $history = [['role' => 'system', 'content' => SystemPrompt::build($preset, $user, $userPreset)]];
 
         foreach ($chat->messages()->get() as $message) {
             $history[] = ['role' => $message->role, 'content' => $message->content];
@@ -237,6 +243,7 @@ class ChatController extends Controller
                 : [],
             'chats' => $this->history($user)->map(fn (Chat $c) => $this->chatSummary($c)),
             'presets' => $user->presets()->orderBy('name')->get(['id', 'name', 'greeting']),
+            'userPresets' => $user->userPresets()->orderBy('name')->get(['id', 'name']),
             'defaultModel' => config('services.ollama.default_model'),
         ]);
     }

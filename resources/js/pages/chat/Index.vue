@@ -27,6 +27,7 @@ import type {
     OllamaModel,
     PresetOption,
     StreamLine,
+    UserPresetOption,
 } from '@/types/chat';
 
 const props = defineProps<{
@@ -34,6 +35,7 @@ const props = defineProps<{
     messages: ChatMessage[];
     chats: ChatSummary[];
     presets: PresetOption[];
+    userPresets: UserPresetOption[];
     defaultModel: string;
 }>();
 
@@ -57,6 +59,33 @@ const model = ref(props.chat?.model ?? props.defaultModel);
 const presetId = ref(
     props.chat?.preset_id ? String(props.chat.preset_id) : NO_ROLE,
 );
+
+// Who is talking: "me" (the account's name and About me) or a saved user
+// preset. Like Agente 2.0, each device remembers its own pick.
+const ME = 'me';
+const USER_PRESET_KEY = 'agente.userPreset';
+
+function rememberedUserPreset(): string {
+    try {
+        const saved = localStorage.getItem(USER_PRESET_KEY) ?? ME;
+
+        return props.userPresets.some((u) => String(u.id) === saved)
+            ? saved
+            : ME;
+    } catch {
+        return ME;
+    }
+}
+
+const userPresetId = ref(rememberedUserPreset());
+
+watch(userPresetId, (value) => {
+    try {
+        localStorage.setItem(USER_PRESET_KEY, value);
+    } catch {
+        /* storage unavailable */
+    }
+});
 
 const abortController = ref<AbortController | null>(null);
 const streaming = computed(() => abortController.value !== null);
@@ -187,6 +216,10 @@ async function send(): Promise<void> {
                 chat_id: chatId.value,
                 model: model.value,
                 preset_id: selectedPreset.value?.id ?? null,
+                user_preset_id:
+                    userPresetId.value === ME
+                        ? null
+                        : Number(userPresetId.value),
                 message: text,
             }),
             signal: controller.signal,
@@ -352,6 +385,22 @@ function onKeydown(event: KeyboardEvent): void {
                             :value="String(p.id)"
                         >
                             {{ p.name }}
+                        </SelectItem>
+                    </SelectContent>
+                </Select>
+
+                <Select v-model="userPresetId" :disabled="streaming">
+                    <SelectTrigger class="w-40" aria-label="User">
+                        <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                        <SelectItem :value="ME">Me</SelectItem>
+                        <SelectItem
+                            v-for="u in userPresets"
+                            :key="u.id"
+                            :value="String(u.id)"
+                        >
+                            {{ u.name }}
                         </SelectItem>
                     </SelectContent>
                 </Select>

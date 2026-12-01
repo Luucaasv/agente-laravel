@@ -46,6 +46,14 @@ class User extends Authenticatable implements PasskeyUser
     }
 
     /**
+     * @return HasMany<UserPreset, $this>
+     */
+    public function userPresets(): HasMany
+    {
+        return $this->hasMany(UserPreset::class);
+    }
+
+    /**
      * @return HasMany<Preset, $this>
      */
     public function presets(): HasMany
