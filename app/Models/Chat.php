@@ -13,12 +13,20 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property int $user_id
  * @property int|null $preset_id
  * @property string $title
+ * @property bool $title_locked True once the user renamed the chat
  * @property string $model
  */
-#[Fillable(['title', 'model', 'preset_id'])]
+#[Fillable(['title', 'title_locked', 'model', 'preset_id'])]
 class Chat extends Model
 {
     use HasUlids;
+
+    protected function casts(): array
+    {
+        return [
+            'title_locked' => 'boolean',
+        ];
+    }
 
     /**
      * @return BelongsTo<User, $this>

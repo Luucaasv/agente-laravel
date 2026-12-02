@@ -31,7 +31,15 @@ const meta = computed(() => {
     }
 
     if (stats?.tokens) {
-        parts.push(`${stats.tokens} tokens`);
+        const n = (value: number) => value.toLocaleString();
+
+        // "≈820 thinking + 396 answer" when the model thought first; the
+        // split is an estimate, the total is Ollama's own count.
+        parts.push(
+            stats.thinking_tokens && stats.answer_tokens != null
+                ? `≈${n(stats.thinking_tokens)} thinking + ${n(stats.answer_tokens)} answer`
+                : `${n(stats.tokens)} tokens`,
+        );
 
         if (stats.seconds) {
             parts.push(`${(stats.tokens / stats.seconds).toFixed(1)} tok/s`);

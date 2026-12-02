@@ -59,6 +59,10 @@ class UserPresetsTest extends TestCase
         ])->streamedContent();
 
         Http::assertSent(function (HttpRequest $request) {
+            if (! str_ends_with($request->url(), '/api/chat')) {
+                return false;
+            }
+
             $system = $request['messages'][0]['content'];
 
             return str_contains($system, 'Their name is Rafael.')

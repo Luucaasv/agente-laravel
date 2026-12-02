@@ -7,6 +7,7 @@ use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
+use Throwable;
 
 /**
  * Talks to the Ollama server set in config/services.php.
@@ -82,6 +83,34 @@ class Ollama
                 return ['completion'];
             }
         });
+    }
+
+    /**
+     * The context window (in tokens) the model is loaded with: what
+     * `ollama ps` shows. Falls back to the model's num_ctx setting.
+     */
+    public function contextLength(string $model): ?int
+    {
+        try {
+            foreach ((array) Http::connectTimeout(3)->timeout(5)->get("{$this->url}/api/ps")->json('models', []) as $loaded) {
+                if (is_array($loaded) && ($loaded['name'] ?? null) === $model && is_int($loaded['context_length'] ?? null)) {
+                    return $loaded['context_length'];
+                }
+            }
+
+            $parameters = Http::connectTimeout(3)->timeout(5)
+                ->post("{$this->url}/api/show", ['model' => $model])
+                ->json('parameters');
+
+            if (is_string($parameters) && preg_match('/^num_ctx\s+(\d+)/m', $parameters, $match)) {
+                return (int) $match[1];
+            }
+        } catch (Throwable) {
+            // Only used for the context bar: if Ollama can't say, the page
+            // just doesn't show it. Never let this break a reply.
+        }
+
+        return null;
     }
 
     /**

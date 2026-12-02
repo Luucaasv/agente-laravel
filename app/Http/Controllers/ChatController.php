@@ -96,6 +96,12 @@ class ChatController extends Controller
         } else {
             $chat = $this->ownedChat($request, $data['chat_id']);
             $chat->update(['model' => $data['model'], 'preset_id' => $preset?->id]);
+
+            // History shows the latest message (chats often start the same
+            // way), unless the user gave the chat its own name.
+            if (! $chat->title_locked) {
+                $chat->update(['title' => Chat::titleFrom($data['message'])]);
+            }
         }
 
         $userMessage = $chat->messages()->create(['role' => 'user', 'content' => $data['message']]);
@@ -122,7 +128,8 @@ class ChatController extends Controller
     {
         $data = $request->validate(['title' => ['required', 'string', 'max:80', 'regex:/\S/']]);
 
-        $this->ownedChat($request, $chat)->update(['title' => trim($data['title'])]);
+        // A renamed chat keeps its name instead of following new messages.
+        $this->ownedChat($request, $chat)->update(['title' => trim($data['title']), 'title_locked' => true]);
 
         return back();
     }
@@ -138,6 +145,35 @@ class ChatController extends Controller
         }
 
         return back();
+    }
+
+    /**
+     * Token figures for a finished reply.
+     *
+     * - tokens: everything generated (thinking + answer), as Ollama counts it
+     * - thinking_tokens / answer_tokens: that total split by the share of
+     *   streamed pieces (an estimate; Ollama doesn't report the split)
+     * - prompt_tokens: what was sent in (instructions + chat so far)
+     *
+     * @param  array<string, mixed>  $chunk  Ollama's final "done" chunk
+     * @return array<string, int|float|null>
+     */
+    private function replyStats(array $chunk, int $thinkingPieces, int $answerPieces): array
+    {
+        $tokens = is_int($chunk['eval_count'] ?? null) ? $chunk['eval_count'] : null;
+        $pieces = $thinkingPieces + $answerPieces;
+
+        $thinkingTokens = $tokens !== null && $pieces > 0
+            ? (int) round($tokens * $thinkingPieces / $pieces)
+            : null;
+
+        return [
+            'tokens' => $tokens,
+            'thinking_tokens' => $thinkingTokens,
+            'answer_tokens' => $tokens !== null && $thinkingTokens !== null ? $tokens - $thinkingTokens : null,
+            'prompt_tokens' => is_int($chunk['prompt_eval_count'] ?? null) ? $chunk['prompt_eval_count'] : null,
+            'seconds' => is_numeric($chunk['eval_duration'] ?? null) ? round($chunk['eval_duration'] / 1e9, 2) : null,
+        ];
     }
 
     /**
@@ -177,19 +213,25 @@ class ChatController extends Controller
         $stopped = false;
         $error = null;
 
+        // Ollama only reports the total generated tokens, so count the
+        // streamed pieces to split that total into thinking and answer.
+        $thinkingPieces = 0;
+        $answerPieces = 0;
+
+        $ollama = Ollama::fromConfig();
+
         try {
-            foreach (Ollama::fromConfig()->streamChat($model, $history) as $chunk) {
+            foreach ($ollama->streamChat($model, $history) as $chunk) {
                 $piece = $chunk['message']['content'] ?? '';
                 $thought = $chunk['message']['thinking'] ?? '';
 
                 $content .= $piece;
                 $thinking .= $thought;
+                $thinkingPieces += $thought !== '' ? 1 : 0;
+                $answerPieces += $piece !== '' ? 1 : 0;
 
                 if (! empty($chunk['done'])) {
-                    $stats = [
-                        'tokens' => $chunk['eval_count'] ?? null,
-                        'seconds' => isset($chunk['eval_duration']) ? round($chunk['eval_duration'] / 1e9, 2) : null,
-                    ];
+                    $stats = $this->replyStats($chunk, $thinkingPieces, $answerPieces);
                 }
 
                 if (($piece !== '' || $thought !== '') && ! $send(['type' => 'delta', 'content' => $piece, 'thinking' => $thought])) {
@@ -211,6 +253,11 @@ class ChatController extends Controller
             $send(['type' => 'error', 'message' => $error ?? ($stopped ? 'Stopped.' : 'The model sent an empty reply.')]);
 
             return;
+        }
+
+        if ($stats !== []) {
+            // For the context bar; null if Ollama can't say.
+            $stats['context'] = $ollama->contextLength($model);
         }
 
         $reply = $chat->messages()->create([

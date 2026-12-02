@@ -25,9 +25,15 @@ class ChatTest extends TestCase
             $lines[] = json_encode(['message' => ['role' => 'assistant', 'content' => $word], 'done' => false]);
         }
 
-        $lines[] = json_encode(['message' => ['role' => 'assistant', 'content' => ''], 'done' => true, 'eval_count' => 12, 'eval_duration' => 400000000]);
+        $lines[] = json_encode([
+            'message' => ['role' => 'assistant', 'content' => ''], 'done' => true,
+            'eval_count' => 12, 'eval_duration' => 400000000, 'prompt_eval_count' => 300,
+        ]);
 
-        Http::fake(['*/api/chat' => Http::response(implode("\n", $lines)."\n")]);
+        Http::fake([
+            '*/api/chat' => Http::response(implode("\n", $lines)."\n"),
+            '*/api/ps' => Http::response(['models' => [['name' => 'gemma4-gpu:latest', 'context_length' => 32768]]]),
+        ]);
     }
 
     /**
@@ -77,12 +83,21 @@ class ChatTest extends TestCase
             $chat->messages->map(fn ($m) => [$m->role, $m->content])->all(),
         );
         $this->assertSame('Hmm.', $chat->messages->last()->thinking);
-        $this->assertSame(12, $chat->messages->last()->stats['tokens']);
+        // 12 tokens over 1 thinking piece and 2 answer pieces ("Hello ",
+        // "there!"): split 4 + 8. Context = what was sent + the answer.
+        $this->assertSame(
+            ['tokens' => 12, 'thinking_tokens' => 4, 'answer_tokens' => 8, 'prompt_tokens' => 300, 'seconds' => 0.4, 'context' => 32768],
+            $chat->messages->last()->stats,
+        );
 
         // The system prompt has the role and who the user is; blank
         // template lines ("Things to avoid:") are left out. The greeting is
         // sent as the model's first message.
         Http::assertSent(function (HttpRequest $request) {
+            if (! str_ends_with($request->url(), '/api/chat')) {
+                return false;
+            }
+
             $messages = $request['messages'];
             $system = $messages[0]['content'];
 
@@ -111,11 +126,42 @@ class ChatTest extends TestCase
         ])->streamedContent();
 
         $this->assertSame(4, $chat->messages()->count());
-        $this->assertSame('Old', $chat->fresh()->title);
 
-        Http::assertSent(fn (HttpRequest $r) => array_column($r['messages'], 'content') === [
-            $r['messages'][0]['content'], 'First question', 'First answer', 'Second question',
-        ]);
+        // The history title follows the latest message.
+        $this->assertSame('Second question', $chat->fresh()->title);
+
+        Http::assertSent(fn (HttpRequest $r) => str_ends_with($r->url(), '/api/chat')
+            && array_column($r['messages'], 'content') === [
+                $r['messages'][0]['content'], 'First question', 'First answer', 'Second question',
+            ]);
+    }
+
+    public function test_a_renamed_chat_keeps_its_name(): void
+    {
+        $this->fakeOllamaReply();
+        $user = User::factory()->create();
+        $chat = $user->chats()->create(['title' => 'Old', 'model' => 'gemma4-gpu:latest']);
+
+        $this->actingAs($user)->patch(route('chat.update', $chat->id), ['title' => 'My trip plan']);
+        $this->actingAs($user)->post(route('chat.stream'), [
+            'chat_id' => $chat->id, 'model' => 'gemma4-gpu:latest', 'message' => 'Another question',
+        ])->streamedContent();
+
+        $this->assertSame('My trip plan', $chat->fresh()->title);
+        $this->assertTrue($chat->fresh()->title_locked);
+    }
+
+    public function test_a_reply_is_kept_even_if_the_context_size_is_unknown(): void
+    {
+        // Only the chat is faked: the context-size lookup fails.
+        Http::fake(['*/api/chat' => Http::response(json_encode(['message' => ['content' => 'Hi!'], 'done' => true, 'eval_count' => 3])."\n")]);
+        $user = User::factory()->create();
+
+        $lines = $this->lines($this->actingAs($user)->post(route('chat.stream'), ['model' => 'm', 'message' => 'Hi'])->streamedContent());
+
+        $this->assertSame('done', last($lines)['type']);
+        $this->assertNull(Chat::firstOrFail()->messages->last()->stats['context'] ?? null);
+        $this->assertArrayNotHasKey('error', Chat::firstOrFail()->messages->last()->stats);
     }
 
     public function test_an_ollama_error_is_reported_and_nothing_is_kept(): void

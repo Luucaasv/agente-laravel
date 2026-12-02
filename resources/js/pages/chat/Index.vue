@@ -90,6 +90,25 @@ watch(userPresetId, (value) => {
 const abortController = ref<AbortController | null>(null);
 const streaming = computed(() => abortController.value !== null);
 
+// How full the model's context window is, from the latest reply: what was
+// sent in (instructions + chat so far) plus the visible answer, which is
+// sent back with the next message. Thinking isn't sent back.
+const contextUse = computed(() => {
+    const stats = [...messages.value]
+        .reverse()
+        .find((m) => m.role === 'assistant' && m.stats?.prompt_tokens)?.stats;
+
+    if (!stats?.prompt_tokens || !stats.context) {
+        return null;
+    }
+
+    const used =
+        stats.prompt_tokens + (stats.answer_tokens ?? stats.tokens ?? 0);
+    const percent = Math.min(100, Math.round((used / stats.context) * 100));
+
+    return { used, total: stats.context, percent };
+});
+
 // A new page visit (another chat, or after a reply was saved) brings new props.
 watch(
     () => [props.chat?.id, props.messages] as const,
@@ -448,6 +467,42 @@ function onKeydown(event: KeyboardEvent): void {
                     class="mb-2 rounded-lg border border-destructive/40 px-3 py-2 text-sm text-destructive"
                 >
                     {{ error }}
+                </p>
+
+                <div
+                    v-if="contextUse"
+                    class="mb-2 flex items-center gap-2 px-1 text-xs text-muted-foreground"
+                    :title="`The model can keep ${contextUse.total.toLocaleString()} tokens of this chat in mind. When it's full, the oldest messages are dropped.`"
+                >
+                    <span class="shrink-0">Context</span>
+                    <div
+                        class="h-1.5 flex-1 overflow-hidden rounded-full bg-muted"
+                    >
+                        <div
+                            class="h-full rounded-full transition-all"
+                            :class="
+                                contextUse.percent >= 90
+                                    ? 'bg-destructive'
+                                    : contextUse.percent >= 75
+                                      ? 'bg-amber-500'
+                                      : 'bg-primary/60'
+                            "
+                            :style="{ width: `${contextUse.percent}%` }"
+                        />
+                    </div>
+                    <span class="shrink-0 tabular-nums">
+                        {{ contextUse.used.toLocaleString() }} /
+                        {{ contextUse.total.toLocaleString() }} ({{
+                            contextUse.percent
+                        }}%)
+                    </span>
+                </div>
+                <p
+                    v-if="contextUse && contextUse.percent >= 90"
+                    class="mb-2 px-1 text-xs text-destructive"
+                >
+                    Almost full: the oldest messages will start being forgotten.
+                    Start a new chat to keep everything in view.
                 </p>
 
                 <div

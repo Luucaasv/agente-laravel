@@ -7,7 +7,15 @@ export type ChatSummary = {
 };
 
 export type MessageStats = {
+    /** Everything generated: thinking + answer. */
     tokens?: number | null;
+    /** Estimated split of `tokens` (Ollama only reports the total). */
+    thinking_tokens?: number | null;
+    answer_tokens?: number | null;
+    /** What was sent in: instructions + the chat so far. */
+    prompt_tokens?: number | null;
+    /** The model's context window, in tokens. */
+    context?: number | null;
     seconds?: number | null;
     stopped?: boolean;
     error?: string;
