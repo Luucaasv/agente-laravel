@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Head, router } from '@inertiajs/vue3';
 import { History, Send, Square } from '@lucide/vue';
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import ChatController from '@/actions/App/Http/Controllers/ChatController';
 import ChatBubble from '@/components/chat/ChatBubble.vue';
 import ChatHistory from '@/components/chat/ChatHistory.vue';
@@ -88,7 +88,17 @@ watch(userPresetId, (value) => {
 });
 
 const abortController = ref<AbortController | null>(null);
-const streaming = computed(() => abortController.value !== null);
+
+// The stream broke (phones cut it when you switch apps) but the server keeps
+// writing; the page is catching up through the progress endpoint.
+const resuming = ref(false);
+
+// Stop was pressed; sent to the server as soon as the chat id is known.
+const stopRequested = ref(false);
+
+const streaming = computed(
+    () => abortController.value !== null || resuming.value,
+);
 
 // How full the model's context window is, from the latest reply: what was
 // sent in (instructions + chat so far) plus the visible answer, which is
@@ -220,9 +230,13 @@ async function send(): Promise<void> {
 
     const controller = new AbortController();
     abortController.value = controller;
+    stopRequested.value = false;
 
     let failed: string | null = null;
     let finished = false;
+    let connectionLost = false;
+    // True once the server has started the reply (it sent the chat line).
+    let started = false;
 
     try {
         const response = await csrfFetch(ChatController.stream.url(), {
@@ -257,6 +271,11 @@ async function send(): Promise<void> {
 
             if (line.type === 'chat') {
                 chatId.value = line.chat.id;
+                started = true;
+
+                if (stopRequested.value) {
+                    void requestStop();
+                }
             } else if (line.type === 'delta') {
                 reply.content += line.content;
                 reply.thinking = (reply.thinking ?? '') + line.thinking;
@@ -272,7 +291,11 @@ async function send(): Promise<void> {
             }
         });
     } catch (caught) {
-        if (!(caught instanceof DOMException && caught.name === 'AbortError')) {
+        if (started && !failed) {
+            // The connection dropped mid-reply (e.g. you switched apps on
+            // the phone). The server keeps going, so catch up below.
+            connectionLost = true;
+        } else {
             failed =
                 caught instanceof Error
                     ? caught.message
@@ -280,8 +303,21 @@ async function send(): Promise<void> {
         }
     } finally {
         abortController.value = null;
-        reply.streaming = false;
     }
+
+    // The stream can also end early without an error being thrown.
+    if (started && !finished && !failed) {
+        connectionLost = true;
+    }
+
+    if (connectionLost && chatId.value) {
+        const result = await catchUp(chatId.value, reply);
+
+        finished = result.finished;
+        failed = result.failed;
+    }
+
+    reply.streaming = false;
 
     if (failed && !finished) {
         // Nothing was saved: take the message back out and put the text
@@ -297,25 +333,101 @@ async function send(): Promise<void> {
     }
 
     // Reload from the server: the saved messages, the updated history list,
-    // and the chat's own address (for a new chat). After "Stop" the server
-    // needs a moment to save what was written.
+    // and the chat's own address (for a new chat).
     if (chatId.value) {
-        const id = chatId.value;
-
-        window.setTimeout(
-            () =>
-                router.visit(ChatController.show.url(id), {
-                    replace: true,
-                    preserveScroll: true,
-                    preserveState: true,
-                }),
-            finished ? 0 : 800,
-        );
+        router.visit(ChatController.show.url(chatId.value), {
+            replace: true,
+            preserveScroll: true,
+            preserveState: true,
+        });
     }
 }
 
+let wakeCatchUp: (() => void) | null = null;
+
+// Coming back to the tab checks on the reply right away.
+function onVisibilityChange(): void {
+    if (document.visibilityState === 'visible') {
+        wakeCatchUp?.();
+    }
+}
+
+onMounted(() =>
+    document.addEventListener('visibilitychange', onVisibilityChange),
+);
+onUnmounted(() =>
+    document.removeEventListener('visibilitychange', onVisibilityChange),
+);
+
+/**
+ * Follows a reply the page lost the stream for, until the server has
+ * finished it, showing the text as it grows.
+ */
+async function catchUp(
+    id: string,
+    reply: ChatMessage,
+): Promise<{ finished: boolean; failed: string | null }> {
+    resuming.value = true;
+    error.value = '';
+
+    try {
+        for (;;) {
+            try {
+                const response = await fetch(ChatController.progress.url(id), {
+                    headers: { Accept: 'application/json' },
+                });
+                const progress = await response.json();
+
+                if (progress.status === 'running') {
+                    reply.content = progress.content;
+                    reply.thinking = progress.thinking;
+                } else if (progress.status === 'done') {
+                    Object.assign(reply, progress.message);
+
+                    return { finished: true, failed: null };
+                } else if (progress.status === 'failed') {
+                    return { finished: false, failed: progress.message };
+                } else {
+                    // Nothing known: the page reload will show what was saved.
+                    return { finished: true, failed: null };
+                }
+            } catch {
+                // Still offline (tab in the background): try again shortly.
+            }
+
+            await new Promise<void>((resolve) => {
+                wakeCatchUp = resolve;
+                window.setTimeout(resolve, 1000);
+            });
+            wakeCatchUp = null;
+        }
+    } finally {
+        resuming.value = false;
+    }
+}
+
+async function requestStop(): Promise<void> {
+    if (!chatId.value) {
+        return; // sent as soon as the chat id arrives
+    }
+
+    try {
+        await csrfFetch(ChatController.stop.url(chatId.value), {
+            method: 'POST',
+            headers: { Accept: 'application/json' },
+        });
+    } catch {
+        // The reply simply finishes normally.
+    }
+}
+
+/**
+ * Stop asks the server to end the reply; the stream (or the catch-up)
+ * then finishes on its own with what was written so far.
+ */
 function stop(): void {
-    abortController.value?.abort();
+    stopRequested.value = true;
+    void requestStop();
 }
 
 function onKeydown(event: KeyboardEvent): void {
@@ -467,6 +579,14 @@ function onKeydown(event: KeyboardEvent): void {
                     class="mb-2 rounded-lg border border-destructive/40 px-3 py-2 text-sm text-destructive"
                 >
                     {{ error }}
+                </p>
+
+                <p
+                    v-if="resuming"
+                    class="mb-2 animate-pulse px-1 text-xs text-muted-foreground"
+                >
+                    Connection lost — the model keeps writing on the PC.
+                    Catching up…
                 </p>
 
                 <div

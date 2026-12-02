@@ -136,6 +136,51 @@ class ChatTest extends TestCase
             ]);
     }
 
+    public function test_progress_reports_the_finished_reply(): void
+    {
+        $this->fakeOllamaReply();
+        $user = User::factory()->create();
+
+        $this->actingAs($user)->post(route('chat.stream'), ['model' => 'gemma4-gpu:latest', 'message' => 'Hi'])->streamedContent();
+        $chat = Chat::firstOrFail();
+
+        $this->actingAs($user)->getJson(route('chat.progress', $chat->id))
+            ->assertOk()
+            ->assertJsonPath('status', 'done')
+            ->assertJsonPath('message.content', 'Hello there!');
+
+        // Someone else can't follow or stop it.
+        $other = User::factory()->create();
+        $this->actingAs($other)->getJson(route('chat.progress', $chat->id))->assertNotFound();
+        $this->actingAs($other)->postJson(route('chat.stop', $chat->id))->assertNotFound();
+    }
+
+    public function test_stop_ends_the_reply_and_keeps_what_was_written(): void
+    {
+        $user = User::factory()->create();
+        $chat = $user->chats()->create(['title' => 'Story', 'model' => 'gemma4-gpu:latest']);
+        $words = array_map(fn ($i) => "w{$i} ", range(1, 200));
+
+        // Stop is pressed while the reply is being written.
+        Http::fake(['*/api/chat' => function () use ($user, $chat, $words) {
+            $this->actingAs($user)->postJson(route('chat.stop', $chat->id))->assertOk();
+
+            $lines = array_map(fn ($w) => json_encode(['message' => ['content' => $w], 'done' => false]), $words);
+
+            return Http::response(implode("\n", $lines)."\n");
+        }]);
+
+        $this->actingAs($user)->post(route('chat.stream'), [
+            'chat_id' => $chat->id, 'model' => 'gemma4-gpu:latest', 'message' => 'Tell me a long story',
+        ])->streamedContent();
+
+        $reply = $chat->messages()->get()->last();
+        $this->assertSame('assistant', $reply->role);
+        $this->assertTrue($reply->stats['stopped']);
+        $this->assertLessThan(strlen(implode('', $words)), strlen($reply->content));
+        $this->assertNotSame('', trim($reply->content));
+    }
+
     public function test_a_renamed_chat_keeps_its_name(): void
     {
         $this->fakeOllamaReply();

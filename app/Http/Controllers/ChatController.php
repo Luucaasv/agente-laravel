@@ -12,6 +12,7 @@ use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Inertia\Inertia;
 use Inertia\Response;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -184,15 +185,22 @@ class ChatController extends Controller
      */
     private function relay(Chat $chat, Message $userMessage, bool $isNew, string $model, array $history): void
     {
-        // Keep going if the browser disconnects ("Stop"), so the part of the
-        // reply written so far can still be saved.
+        // Keep generating if the browser disconnects: phones cut the
+        // connection when you switch apps. Only the Stop button (a flag set
+        // by stop()) ends a reply early; the page catches up via progress().
         ignore_user_abort(true);
 
         // A long reply can take minutes. On Windows max_execution_time counts
         // real time, so the default 30 seconds would cut answers off.
         set_time_limit(0);
 
-        $send = function (array $line): bool {
+        $connected = true;
+
+        $send = function (array $line) use (&$connected): void {
+            if (! $connected) {
+                return;
+            }
+
             echo json_encode($line, JSON_UNESCAPED_UNICODE)."\n";
 
             // Send each piece right away (same as Laravel's own streams).
@@ -202,8 +210,11 @@ class ChatController extends Controller
 
             flush();
 
-            return connection_aborted() === 0;
+            $connected = connection_aborted() === 0;
         };
+
+        Cache::forget(self::stopKey($chat));
+        Cache::put(self::progressKey($chat), ['status' => 'running', 'content' => '', 'thinking' => ''], self::PROGRESS_TTL);
 
         $send(['type' => 'chat', 'chat' => $this->chatSummary($chat)]);
 
@@ -219,6 +230,7 @@ class ChatController extends Controller
         $answerPieces = 0;
 
         $ollama = Ollama::fromConfig();
+        $lastSync = microtime(true);
 
         try {
             foreach ($ollama->streamChat($model, $history) as $chunk) {
@@ -234,9 +246,21 @@ class ChatController extends Controller
                     $stats = $this->replyStats($chunk, $thinkingPieces, $answerPieces);
                 }
 
-                if (($piece !== '' || $thought !== '') && ! $send(['type' => 'delta', 'content' => $piece, 'thinking' => $thought])) {
-                    $stopped = true;
-                    break;
+                if ($piece !== '' || $thought !== '') {
+                    $send(['type' => 'delta', 'content' => $piece, 'thinking' => $thought]);
+                }
+
+                // A few times a second (or every 25 pieces): save progress
+                // for a page that lost the stream, and check for Stop.
+                if (microtime(true) - $lastSync >= 0.5 || ($thinkingPieces + $answerPieces) % 25 === 0) {
+                    $lastSync = microtime(true);
+
+                    Cache::put(self::progressKey($chat), ['status' => 'running', 'content' => $content, 'thinking' => $thinking], self::PROGRESS_TTL);
+
+                    if (Cache::has(self::stopKey($chat))) {
+                        $stopped = true;
+                        break;
+                    }
                 }
             }
         } catch (ConnectionException) {
@@ -245,12 +269,17 @@ class ChatController extends Controller
             $error = $exception->getMessage();
         }
 
+        Cache::forget(self::stopKey($chat));
+
         if (trim($content) === '') {
             // Nothing came back: undo this message so it can simply be sent
             // again (and drop the chat if it was only just created).
             $isNew ? $chat->delete() : $userMessage->delete();
 
-            $send(['type' => 'error', 'message' => $error ?? ($stopped ? 'Stopped.' : 'The model sent an empty reply.')]);
+            $message = $error ?? ($stopped ? 'Stopped.' : 'The model sent an empty reply.');
+
+            Cache::put(self::progressKey($chat), ['status' => 'failed', 'message' => $message], self::PROGRESS_TTL);
+            $send(['type' => 'error', 'message' => $message]);
 
             return;
         }
@@ -270,7 +299,44 @@ class ChatController extends Controller
 
         $chat->touch();
 
+        Cache::put(self::progressKey($chat), ['status' => 'done', 'message' => $this->messageData($reply)], self::PROGRESS_TTL);
         $send(['type' => 'done', 'message' => $this->messageData($reply)]);
+    }
+
+    /**
+     * The Stop button: ask a running reply to stop. Kept separate from the
+     * connection, because a phone drops it whenever you switch apps.
+     */
+    public function stop(Request $request, string $chat): JsonResponse
+    {
+        Cache::put(self::stopKey($this->ownedChat($request, $chat)), true, 120);
+
+        return response()->json(['ok' => true]);
+    }
+
+    /**
+     * Where the latest reply in a chat is: "running" (with the text so
+     * far), "done" (with the saved message), "failed", or "idle". Used by a
+     * page that lost its stream, e.g. after switching apps on the phone.
+     */
+    public function progress(Request $request, string $chat): JsonResponse
+    {
+        $progress = Cache::get(self::progressKey($this->ownedChat($request, $chat)));
+
+        return response()->json(is_array($progress) ? $progress : ['status' => 'idle']);
+    }
+
+    /** How long progress is kept after a reply (seconds). */
+    private const PROGRESS_TTL = 600;
+
+    private static function progressKey(Chat $chat): string
+    {
+        return "chat:{$chat->id}:progress";
+    }
+
+    private static function stopKey(Chat $chat): string
+    {
+        return "chat:{$chat->id}:stop";
     }
 
     /**

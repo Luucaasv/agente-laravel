@@ -18,6 +18,8 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::post('chat/stream', [ChatController::class, 'stream'])
         ->middleware('throttle:30,1')
         ->name('chat.stream');
+    Route::post('chat/{chat}/stop', [ChatController::class, 'stop'])->name('chat.stop');
+    Route::get('chat/{chat}/progress', [ChatController::class, 'progress'])->name('chat.progress');
     Route::get('chat/{chat}', [ChatController::class, 'show'])->name('chat.show');
     Route::patch('chat/{chat}', [ChatController::class, 'update'])->name('chat.update');
     Route::delete('chat/{chat}', [ChatController::class, 'destroy'])->name('chat.destroy');
