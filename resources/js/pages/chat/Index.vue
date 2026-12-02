@@ -452,14 +452,20 @@ function onKeydown(event: KeyboardEvent): void {
     <div class="flex flex-1 gap-4 p-4">
         <!-- History (wide screens) -->
         <aside class="hidden w-64 shrink-0 lg:block">
-            <div class="sticky top-4 max-h-[calc(100dvh-6rem)] overflow-y-auto">
+            <!-- Sticks just below the pinned top bar (h-16, or h-12 with the sidebar collapsed). -->
+            <div
+                class="sticky top-20 max-h-[calc(100dvh-7rem)] overflow-y-auto group-has-data-[collapsible=icon]/sidebar-wrapper:top-16"
+            >
                 <ChatHistory :chats="chats" :current-id="chatId" />
             </div>
         </aside>
 
         <div class="mx-auto flex w-full max-w-3xl min-w-0 flex-1 flex-col">
-            <!-- Model, role and history (phones) -->
-            <div class="flex flex-wrap items-center gap-2 pb-4">
+            <!-- Model, role, user and history (phones). Pinned just below
+                 the top bar so they stay reachable while scrolling. -->
+            <div
+                class="sticky top-16 z-10 -mx-1 -mt-4 flex flex-wrap items-center gap-2 bg-background px-1 pt-4 pb-4 group-has-data-[collapsible=icon]/sidebar-wrapper:top-12"
+            >
                 <Sheet v-model:open="historyOpen">
                     <SheetTrigger as-child>
                         <Button
