@@ -1,17 +1,18 @@
 <script setup lang="ts">
 import { Head, Link, router } from '@inertiajs/vue3';
-import { Plus, Send, Square } from '@lucide/vue';
+import { Plus, Send, SlidersHorizontal, Square } from '@lucide/vue';
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import ChatController from '@/actions/App/Http/Controllers/ChatController';
 import ChatBubble from '@/components/chat/ChatBubble.vue';
+import ChatPickers from '@/components/chat/ChatPickers.vue';
 import { Button } from '@/components/ui/button';
 import {
-    Select,
-    SelectContent,
-    SelectItem,
-    SelectTrigger,
-    SelectValue,
-} from '@/components/ui/select';
+    Sheet,
+    SheetContent,
+    SheetHeader,
+    SheetTitle,
+    SheetTrigger,
+} from '@/components/ui/sheet';
 import { csrfFetch, readNdjson } from '@/lib/http';
 import type {
     ChatMessage,
@@ -131,6 +132,21 @@ const selectedPreset = computed(
         props.presets.find((preset) => String(preset.id) === presetId.value) ??
         null,
 );
+
+// Phones: the pickers live in a bottom panel behind a one-line summary.
+const pickersOpen = ref(false);
+
+const pickerSummary = computed(() => {
+    const user =
+        props.userPresets.find((u) => String(u.id) === userPresetId.value)
+            ?.name ?? 'Me';
+
+    return [
+        model.value.replace(/:latest$/, '') || 'No model',
+        selectedPreset.value?.name ?? 'No role',
+        user,
+    ].join(' · ');
+});
 
 // Shown at the top of an empty chat; the server saves it as the first
 // message once the first message is sent.
@@ -442,15 +458,17 @@ function onKeydown(event: KeyboardEvent): void {
     <div class="flex flex-1 gap-4 p-4">
         <div class="mx-auto flex w-full max-w-3xl min-w-0 flex-1 flex-col">
             <!-- New chat, model, role and user. Pinned just below the top
-                 bar so they stay reachable while scrolling. (The chat list
-                 is on the History page.) -->
+                 bar (h-12 on phones, h-16 / h-12 collapsed on wider
+                 screens) so they stay reachable while scrolling. On phones
+                 the pickers fold into one "island" that opens a panel. -->
             <div
-                class="sticky top-16 z-10 -mx-1 -mt-4 flex flex-wrap items-center gap-2 bg-background px-1 pt-4 pb-4 group-has-data-[collapsible=icon]/sidebar-wrapper:top-12"
+                class="sticky top-12 z-10 -mx-1 -mt-4 flex items-center gap-2 bg-background px-1 pt-3 pb-3 sm:flex-wrap sm:pt-4 sm:pb-4 md:top-16 md:group-has-data-[collapsible=icon]/sidebar-wrapper:top-12"
             >
                 <Button
                     as-child
                     variant="outline"
                     size="icon"
+                    class="shrink-0"
                     title="New chat"
                     aria-label="New chat"
                 >
@@ -459,58 +477,55 @@ function onKeydown(event: KeyboardEvent): void {
                     </Link>
                 </Button>
 
-                <Select v-model="model" :disabled="streaming || !models.length">
-                    <SelectTrigger class="w-56" aria-label="Model">
-                        <SelectValue
-                            :placeholder="
-                                modelsError
-                                    ? 'Ollama unavailable'
-                                    : 'Loading models…'
-                            "
+                <!-- Phones: one pill with the current choices. -->
+                <Sheet v-model:open="pickersOpen">
+                    <SheetTrigger as-child>
+                        <button
+                            type="button"
+                            class="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-full border border-input bg-card px-3 text-sm shadow-xs sm:hidden"
+                            aria-label="Model, role and user"
+                        >
+                            <SlidersHorizontal
+                                class="size-4 shrink-0 text-muted-foreground"
+                            />
+                            <span class="truncate">{{ pickerSummary }}</span>
+                        </button>
+                    </SheetTrigger>
+                    <SheetContent side="bottom" class="rounded-t-2xl p-4 pb-8">
+                        <SheetHeader class="p-0 pb-2">
+                            <SheetTitle>Chat settings</SheetTitle>
+                        </SheetHeader>
+                        <ChatPickers
+                            v-model:model="model"
+                            v-model:preset-id="presetId"
+                            v-model:user-preset-id="userPresetId"
+                            :models="models"
+                            :presets="presets"
+                            :user-presets="userPresets"
+                            :models-error="modelsError"
+                            :disabled="streaming"
+                            :no-role="NO_ROLE"
+                            :me="ME"
+                            stacked
                         />
-                    </SelectTrigger>
-                    <SelectContent>
-                        <SelectItem
-                            v-for="m in models"
-                            :key="m.name"
-                            :value="m.name"
-                        >
-                            {{ m.name }}
-                        </SelectItem>
-                    </SelectContent>
-                </Select>
+                    </SheetContent>
+                </Sheet>
 
-                <Select v-model="presetId" :disabled="streaming">
-                    <SelectTrigger class="w-44" aria-label="Role">
-                        <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                        <SelectItem :value="NO_ROLE">No role</SelectItem>
-                        <SelectItem
-                            v-for="p in presets"
-                            :key="p.id"
-                            :value="String(p.id)"
-                        >
-                            {{ p.name }}
-                        </SelectItem>
-                    </SelectContent>
-                </Select>
-
-                <Select v-model="userPresetId" :disabled="streaming">
-                    <SelectTrigger class="w-40" aria-label="User">
-                        <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                        <SelectItem :value="ME">Me</SelectItem>
-                        <SelectItem
-                            v-for="u in userPresets"
-                            :key="u.id"
-                            :value="String(u.id)"
-                        >
-                            {{ u.name }}
-                        </SelectItem>
-                    </SelectContent>
-                </Select>
+                <!-- Wider screens: the pickers in a row. -->
+                <div class="hidden flex-wrap items-center gap-2 sm:flex">
+                    <ChatPickers
+                        v-model:model="model"
+                        v-model:preset-id="presetId"
+                        v-model:user-preset-id="userPresetId"
+                        :models="models"
+                        :presets="presets"
+                        :user-presets="userPresets"
+                        :models-error="modelsError"
+                        :disabled="streaming"
+                        :no-role="NO_ROLE"
+                        :me="ME"
+                    />
+                </div>
             </div>
 
             <p
