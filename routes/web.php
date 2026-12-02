@@ -14,6 +14,8 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::redirect('dashboard', '/chat')->name('dashboard');
 
     Route::get('chat', [ChatController::class, 'index'])->name('chat.index');
+    Route::get('chat/new', [ChatController::class, 'create'])->name('chat.create');
+    Route::get('history', [ChatController::class, 'history'])->name('history.index');
     Route::get('chat/models', [ChatController::class, 'models'])->name('chat.models');
     Route::post('chat/stream', [ChatController::class, 'stream'])
         ->middleware('throttle:30,1')

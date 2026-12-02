@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { Head, router } from '@inertiajs/vue3';
-import { History, Send, Square } from '@lucide/vue';
+import { Head, Link, router } from '@inertiajs/vue3';
+import { Plus, Send, Square } from '@lucide/vue';
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import ChatController from '@/actions/App/Http/Controllers/ChatController';
 import ChatBubble from '@/components/chat/ChatBubble.vue';
-import ChatHistory from '@/components/chat/ChatHistory.vue';
 import { Button } from '@/components/ui/button';
 import {
     Select,
@@ -13,13 +12,6 @@ import {
     SelectTrigger,
     SelectValue,
 } from '@/components/ui/select';
-import {
-    Sheet,
-    SheetContent,
-    SheetHeader,
-    SheetTitle,
-    SheetTrigger,
-} from '@/components/ui/sheet';
 import { csrfFetch, readNdjson } from '@/lib/http';
 import type {
     ChatMessage,
@@ -33,7 +25,6 @@ import type {
 const props = defineProps<{
     chat: ChatSummary | null;
     messages: ChatMessage[];
-    chats: ChatSummary[];
     presets: PresetOption[];
     userPresets: UserPresetOption[];
     defaultModel: string;
@@ -51,7 +42,6 @@ const messages = ref<ChatMessage[]>([...props.messages]);
 const chatId = ref<string | null>(props.chat?.id ?? null);
 const prompt = ref('');
 const error = ref('');
-const historyOpen = ref(false);
 
 const models = ref<OllamaModel[]>([]);
 const modelsError = ref('');
@@ -450,44 +440,24 @@ function onKeydown(event: KeyboardEvent): void {
     <Head :title="chat?.title ?? 'New chat'" />
 
     <div class="flex flex-1 gap-4 p-4">
-        <!-- History (wide screens) -->
-        <aside class="hidden w-64 shrink-0 lg:block">
-            <!-- Sticks just below the pinned top bar (h-16, or h-12 with the sidebar collapsed). -->
-            <div
-                class="sticky top-20 max-h-[calc(100dvh-7rem)] overflow-y-auto group-has-data-[collapsible=icon]/sidebar-wrapper:top-16"
-            >
-                <ChatHistory :chats="chats" :current-id="chatId" />
-            </div>
-        </aside>
-
         <div class="mx-auto flex w-full max-w-3xl min-w-0 flex-1 flex-col">
-            <!-- Model, role, user and history (phones). Pinned just below
-                 the top bar so they stay reachable while scrolling. -->
+            <!-- New chat, model, role and user. Pinned just below the top
+                 bar so they stay reachable while scrolling. (The chat list
+                 is on the History page.) -->
             <div
                 class="sticky top-16 z-10 -mx-1 -mt-4 flex flex-wrap items-center gap-2 bg-background px-1 pt-4 pb-4 group-has-data-[collapsible=icon]/sidebar-wrapper:top-12"
             >
-                <Sheet v-model:open="historyOpen">
-                    <SheetTrigger as-child>
-                        <Button
-                            variant="outline"
-                            size="icon"
-                            class="lg:hidden"
-                            title="History"
-                        >
-                            <History class="size-4" />
-                        </Button>
-                    </SheetTrigger>
-                    <SheetContent side="left" class="w-72 overflow-y-auto p-4">
-                        <SheetHeader class="p-0">
-                            <SheetTitle>Chat history</SheetTitle>
-                        </SheetHeader>
-                        <ChatHistory
-                            :chats="chats"
-                            :current-id="chatId"
-                            @click="historyOpen = false"
-                        />
-                    </SheetContent>
-                </Sheet>
+                <Button
+                    as-child
+                    variant="outline"
+                    size="icon"
+                    title="New chat"
+                    aria-label="New chat"
+                >
+                    <Link :href="ChatController.create.url()">
+                        <Plus class="size-4" />
+                    </Link>
+                </Button>
 
                 <Select v-model="model" :disabled="streaming || !models.length">
                     <SelectTrigger class="w-56" aria-label="Model">

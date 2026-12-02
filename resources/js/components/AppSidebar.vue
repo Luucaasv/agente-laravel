@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Link } from '@inertiajs/vue3';
-import { MessageSquare, UserRoundCog, Users } from '@lucide/vue';
+import { History, MessageSquare, UserRoundCog, Users } from '@lucide/vue';
 import ChatController from '@/actions/App/Http/Controllers/ChatController';
 import PresetController from '@/actions/App/Http/Controllers/PresetController';
 import UserPresetController from '@/actions/App/Http/Controllers/UserPresetController';
@@ -21,8 +21,14 @@ import type { NavItem } from '@/types';
 const mainNavItems: NavItem[] = [
     {
         title: 'Chat',
+        // Opens the most recent chat.
         href: ChatController.index(),
         icon: MessageSquare,
+    },
+    {
+        title: 'History',
+        href: ChatController.history(),
+        icon: History,
     },
     {
         title: 'Roles',

@@ -14,6 +14,7 @@ defineProps<{
     items: NavItem[];
 }>();
 
+// Prefix match, so "Chat" stays highlighted on /chat/<id> and /chat/new.
 const { isCurrentUrl } = useCurrentUrl();
 </script>
 
@@ -24,7 +25,7 @@ const { isCurrentUrl } = useCurrentUrl();
             <SidebarMenuItem v-for="item in items" :key="item.title">
                 <SidebarMenuButton
                     as-child
-                    :is-active="isCurrentUrl(item.href)"
+                    :is-active="isCurrentUrl(item.href, undefined, true)"
                     :tooltip="item.title"
                 >
                     <Link :href="item.href">

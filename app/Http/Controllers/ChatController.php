@@ -23,9 +23,35 @@ class ChatController extends Controller
     /**
      * An empty chat, ready for the first message.
      */
-    public function index(Request $request): Response
+    /**
+     * The Chat button: opens the most recent chat, or an empty one if
+     * there are none yet.
+     */
+    public function index(Request $request): Response|RedirectResponse
+    {
+        $latest = $request->user()->chats()->latest('updated_at')->first();
+
+        return $latest
+            ? to_route('chat.show', $latest->id)
+            : $this->page($request->user(), null);
+    }
+
+    /**
+     * An empty chat, ready for the first message ("New chat").
+     */
+    public function create(Request $request): Response
     {
         return $this->page($request->user(), null);
+    }
+
+    /**
+     * The History page: every chat, newest first.
+     */
+    public function history(Request $request): Response
+    {
+        return Inertia::render('history/Index', [
+            'chats' => $this->chatsOf($request->user())->map(fn (Chat $c) => $this->chatSummary($c)),
+        ]);
     }
 
     public function show(Request $request, string $chat): Response
@@ -340,9 +366,11 @@ class ChatController extends Controller
     }
 
     /**
+     * The user's chats, newest first (for the History page).
+     *
      * @return Collection<int, Chat>
      */
-    private function history(User $user)
+    private function chatsOf(User $user)
     {
         return $user->chats()->latest('updated_at')->get(['id', 'title', 'updated_at']);
     }
@@ -354,7 +382,6 @@ class ChatController extends Controller
             'messages' => $chat
                 ? $chat->messages()->get()->map(fn (Message $m) => $this->messageData($m))
                 : [],
-            'chats' => $this->history($user)->map(fn (Chat $c) => $this->chatSummary($c)),
             'presets' => $user->presets()->orderBy('name')->get(['id', 'name', 'greeting']),
             'userPresets' => $user->userPresets()->orderBy('name')->get(['id', 'name']),
             'defaultModel' => config('services.ollama.default_model'),

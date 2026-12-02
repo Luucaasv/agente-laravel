@@ -8,7 +8,7 @@ import type { ChatSummary } from '@/types/chat';
 
 defineProps<{
     chats: ChatSummary[];
-    currentId: string | null;
+    currentId?: string | null;
 }>();
 
 function rename(chat: ChatSummary): void {
@@ -44,7 +44,7 @@ function when(iso: string | null): string {
 <template>
     <div class="flex flex-col gap-2">
         <Button as-child variant="outline" class="justify-start">
-            <Link :href="ChatController.index.url()">
+            <Link :href="ChatController.create.url()">
                 <Plus class="size-4" />
                 New chat
             </Link>
@@ -65,10 +65,10 @@ function when(iso: string | null): string {
                     )
                 "
             >
+                <!-- Opens the chat on the Chat page. -->
                 <Link
                     :href="ChatController.show.url(chat.id)"
                     class="min-w-0 flex-1 px-2 py-1.5"
-                    preserve-scroll
                 >
                     <span class="block truncate text-sm">{{ chat.title }}</span>
                     <span class="block text-xs text-muted-foreground">{{

@@ -52,9 +52,37 @@ class ChatTest extends TestCase
 
     public function test_chat_page_opens(): void
     {
+        // No chats yet: an empty chat.
         $this->actingAs(User::factory()->create())
             ->get(route('chat.index'))
             ->assertOk();
+    }
+
+    public function test_the_chat_button_opens_the_most_recent_chat(): void
+    {
+        $user = User::factory()->create();
+        $old = $user->chats()->create(['title' => 'Old', 'model' => 'm']);
+        $recent = $user->chats()->create(['title' => 'Recent', 'model' => 'm']);
+        $old->forceFill(['updated_at' => now()->subDay()])->save();
+
+        // Another account's newer chat doesn't count.
+        User::factory()->create()->chats()->create(['title' => 'Not mine', 'model' => 'm']);
+
+        $this->actingAs($user)->get(route('chat.index'))->assertRedirect(route('chat.show', $recent->id));
+        $this->actingAs($user)->get(route('chat.create'))->assertOk();
+    }
+
+    public function test_history_lists_only_your_chats(): void
+    {
+        $user = User::factory()->create();
+        $user->chats()->create(['title' => 'Mine', 'model' => 'm']);
+        User::factory()->create()->chats()->create(['title' => 'Not mine', 'model' => 'm']);
+
+        $this->actingAs($user)->get(route('history.index'))
+            ->assertOk()
+            ->assertInertia(fn ($page) => $page->component('history/Index')
+                ->has('chats', 1)
+                ->where('chats.0.title', 'Mine'));
     }
 
     public function test_sending_a_message_streams_and_saves_the_reply(): void
