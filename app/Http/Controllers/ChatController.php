@@ -21,9 +21,6 @@ use Throwable;
 class ChatController extends Controller
 {
     /**
-     * An empty chat, ready for the first message.
-     */
-    /**
      * The Chat button: opens the most recent chat, or an empty one if
      * there are none yet.
      */
@@ -108,6 +105,10 @@ class ChatController extends Controller
 
         $isNew = empty($data['chat_id']);
 
+        // What an existing chat looked like before this message, so a reply
+        // that fails can put it back (title, model and role).
+        $before = null;
+
         if ($isNew) {
             $chat = $user->chats()->create([
                 'title' => Chat::titleFrom($data['message']),
@@ -122,6 +123,7 @@ class ChatController extends Controller
             }
         } else {
             $chat = $this->ownedChat($request, $data['chat_id']);
+            $before = $chat->only(['title', 'model', 'preset_id', 'updated_at']);
             $chat->update(['model' => $data['model'], 'preset_id' => $preset?->id]);
 
             // History shows the latest message (chats often start the same
@@ -140,7 +142,7 @@ class ChatController extends Controller
         }
 
         return response()->stream(
-            fn () => $this->relay($chat, $userMessage, $isNew, $data['model'], $history),
+            fn () => $this->relay($chat, $userMessage, $before, $data['model'], $history),
             200,
             [
                 'Content-Type' => 'application/x-ndjson',
@@ -165,6 +167,10 @@ class ChatController extends Controller
     {
         $chat = $this->ownedChat($request, $chat);
         $chat->delete();
+
+        // If a reply is still being written, stop it: there's nowhere to
+        // save it now.
+        Cache::put(self::stopKey($chat), true, 120);
 
         // If the chat that was deleted is the one on screen, go to a new chat.
         if (str_contains(url()->previous(), $chat->id)) {
@@ -207,9 +213,10 @@ class ChatController extends Controller
      * Runs inside the streamed response: forwards Ollama's reply as it
      * arrives and saves it at the end.
      *
+     * @param  array<string, mixed>|null  $before  the chat as it was before this message; null if it's new
      * @param  list<array{role: string, content: string}>  $history
      */
-    private function relay(Chat $chat, Message $userMessage, bool $isNew, string $model, array $history): void
+    private function relay(Chat $chat, Message $userMessage, ?array $before, string $model, array $history): void
     {
         // Keep generating if the browser disconnects: phones cut the
         // connection when you switch apps. Only the Stop button (a flag set
@@ -297,10 +304,28 @@ class ChatController extends Controller
 
         Cache::forget(self::stopKey($chat));
 
+        // The chat was deleted while the reply was being written: there's
+        // nothing to save it to.
+        if (! Chat::whereKey($chat->id)->exists()) {
+            Cache::forget(self::progressKey($chat));
+            $send(['type' => 'error', 'message' => 'This chat was deleted.']);
+
+            return;
+        }
+
         if (trim($content) === '') {
             // Nothing came back: undo this message so it can simply be sent
             // again (and drop the chat if it was only just created).
-            $isNew ? $chat->delete() : $userMessage->delete();
+            if ($before === null) {
+                $chat->delete();
+            } else {
+                $userMessage->delete();
+
+                // Put back the title, model and role it had, without
+                // moving it up the history.
+                $chat->timestamps = false;
+                $chat->forceFill($before)->save();
+            }
 
             $message = $error ?? ($stopped ? 'Stopped.' : 'The model sent an empty reply.');
 

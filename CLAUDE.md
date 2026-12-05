@@ -62,8 +62,10 @@ errors: fix the cause (e.g. relation generics `@return HasMany<Chat, $this>`,
 
 ## Layout
 
-- `app/Http/Controllers/ChatController.php`: chat page, model list,
-  `POST /chat/stream` (NDJSON streaming), rename and delete.
+- `app/Http/Controllers/ChatController.php`: chat page (`/chat` opens the
+  latest chat, `/chat/new` an empty one), History page (`/history`), model
+  list, `POST /chat/stream` (NDJSON streaming), `POST /chat/{chat}/stop`,
+  `GET /chat/{chat}/progress`, rename and delete.
 - `app/Http/Controllers/PresetController.php`: Roles page (CRUD).
 - `app/Http/Controllers/UserPresetController.php`: Users page. User presets
   (name + about) are picked from the chat's "User" menu (remembered per
@@ -80,7 +82,8 @@ errors: fix the cause (e.g. relation generics `@return HasMany<Chat, $this>`,
 - Models: `Chat` (ULID ids), `Message`, `Preset` (= a "role" in the UI),
   `User` (+ `about`). Migration: `database/migrations/2026_12_01_000001_create_agente_tables.php`.
 - Front end: `resources/js/pages/chat/Index.vue`,
-  `resources/js/pages/roles/Index.vue`, `resources/js/components/chat/*`,
+  `resources/js/pages/history/Index.vue`, `resources/js/pages/roles/Index.vue`,
+  `resources/js/pages/users/Index.vue`, `resources/js/components/chat/*`,
   `resources/js/lib/http.ts` (`csrfFetch`, `readNdjson`),
   `resources/js/lib/markdown.ts` (marked + DOMPurify), `resources/js/types/chat.ts`.
 - Tests: `tests/Feature/ChatTest.php`, `tests/Feature/RolesTest.php`,
@@ -95,11 +98,18 @@ errors: fix the cause (e.g. relation generics `@return HasMany<Chat, $this>`,
   `output_buffering = 4096`. It also sends `X-Accel-Buffering: no` for nginx.
   Don't replace this with `ob_end_flush()` loops, which break
   `TestResponse::streamedContent()`.
-- **Stop button**: the client aborts the fetch. The server keeps running
-  (`ignore_user_abort(true)`), notices the disconnect, and saves the partial reply
-  with `stats.stopped = true`.
+- **Dropped connections don't stop a reply**: phones disconnect when you
+  switch apps, so `relay()` runs with `ignore_user_abort(true)` and keeps
+  generating. About twice a second it saves the text so far in the cache
+  (`chat:{id}:progress`, 10 min), and a page that lost its stream catches
+  up by polling `/chat/{id}/progress`.
+- **Stop button**: `POST /chat/{id}/stop` sets a cache flag
+  (`chat:{id}:stop`) that `relay()` checks at each save; it then saves the
+  partial reply with `stats.stopped = true`. Deleting a chat sets the same
+  flag, and a reply whose chat is gone is dropped with an error line.
 - **Failed replies**: if nothing came back, the user's message is deleted
-  (or the whole chat, if it was new). The client puts the text back in the
+  (or the whole chat, if it was new), and an existing chat gets its title,
+  model, role and `updated_at` back. The client puts the text back in the
   box.
 - **Greeting**: shown client-side on an empty chat. The server saves it as
   the first assistant message when the first message is sent.
@@ -119,4 +129,4 @@ errors: fix the cause (e.g. relation generics `@return HasMany<Chat, $this>`,
 ## Not done yet (second pass)
 
 Images/vision switching, "Use template" buttons and paste warnings (as in
-Agente 2.0), access from the phone over Tailscale (`.test` is local only).
+Agente 2.0).

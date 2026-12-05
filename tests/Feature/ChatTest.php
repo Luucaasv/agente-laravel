@@ -253,6 +253,51 @@ class ChatTest extends TestCase
         $this->assertSame(0, Chat::count());
     }
 
+    public function test_a_failed_reply_leaves_an_existing_chat_as_it_was(): void
+    {
+        Http::fake(['*/api/chat' => Http::response(['error' => 'out of memory'], 500)]);
+        $user = User::factory()->create();
+        $role = $user->presets()->create(['name' => 'Pirate', 'instructions' => 'Talk like a pirate.']);
+        $chat = $user->chats()->create(['title' => 'Trip plan', 'model' => 'old-model']);
+        $chat->messages()->create(['role' => 'user', 'content' => 'Where to?']);
+        $chat->forceFill(['updated_at' => now()->subDay()])->save();
+        $updatedAt = $chat->fresh()->updated_at;
+
+        $this->actingAs($user)->post(route('chat.stream'), [
+            'chat_id' => $chat->id, 'model' => 'new-model', 'preset_id' => $role->id, 'message' => 'Something else',
+        ])->streamedContent();
+
+        $chat->refresh();
+        $this->assertSame('Trip plan', $chat->title);
+        $this->assertSame('old-model', $chat->model);
+        $this->assertNull($chat->preset_id);
+        $this->assertTrue($updatedAt->equalTo($chat->updated_at));
+        $this->assertSame(['Where to?'], $chat->messages()->pluck('content')->all());
+    }
+
+    public function test_deleting_a_chat_while_it_is_answering_stops_the_reply(): void
+    {
+        $user = User::factory()->create();
+        $chat = $user->chats()->create(['title' => 'Story', 'model' => 'gemma4-gpu:latest']);
+
+        // The chat is deleted while the reply is being written.
+        Http::fake(['*/api/chat' => function () use ($user, $chat) {
+            $this->actingAs($user)->delete(route('chat.destroy', $chat->id));
+
+            $lines = array_map(fn ($i) => json_encode(['message' => ['content' => "w{$i} "], 'done' => false]), range(1, 200));
+
+            return Http::response(implode("\n", $lines)."\n");
+        }]);
+
+        $lines = $this->lines($this->actingAs($user)->post(route('chat.stream'), [
+            'chat_id' => $chat->id, 'model' => 'gemma4-gpu:latest', 'message' => 'Tell me a long story',
+        ])->streamedContent());
+
+        $this->assertSame(['type' => 'error', 'message' => 'This chat was deleted.'], last($lines));
+        $this->assertSame(0, Chat::count());
+        $this->assertDatabaseCount('messages', 0);
+    }
+
     public function test_blank_and_missing_messages_are_rejected(): void
     {
         $user = User::factory()->create();
