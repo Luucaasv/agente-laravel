@@ -115,12 +115,6 @@ class ChatController extends Controller
                 'model' => $data['model'],
                 'preset_id' => $preset?->id,
             ]);
-
-            // The role's greeting becomes the chat's first message, so the
-            // model sees what it "said" before the user wrote.
-            if ($preset && trim($preset->greeting ?? '') !== '') {
-                $chat->messages()->create(['role' => 'assistant', 'content' => trim($preset->greeting)]);
-            }
         } else {
             $chat = $this->ownedChat($request, $data['chat_id']);
             $before = $chat->only(['title', 'model', 'preset_id', 'updated_at']);
@@ -131,6 +125,13 @@ class ChatController extends Controller
             if (! $chat->title_locked) {
                 $chat->update(['title' => Chat::titleFrom($data['message'])]);
             }
+        }
+
+        // The role's greeting becomes the chat's first message, so the model
+        // sees what it "said" before the user wrote. Also for a chat that was
+        // rewound to the start.
+        if ($preset && trim($preset->greeting ?? '') !== '' && $chat->messages()->doesntExist()) {
+            $chat->messages()->create(['role' => 'assistant', 'content' => trim($preset->greeting)]);
         }
 
         $userMessage = $chat->messages()->create(['role' => 'user', 'content' => $data['message']]);
@@ -178,6 +179,97 @@ class ChatController extends Controller
         }
 
         return back();
+    }
+
+    /**
+     * Rewind: go back to a message and forget everything after it.
+     *
+     * - A reply stays, and the chat continues from it.
+     * - One of the user's messages goes too, and its text comes back in the
+     *   box (flashed as "prompt") to be edited and sent again.
+     */
+    public function rewind(Request $request, string $chat, string $message): RedirectResponse
+    {
+        $chat = $this->ownedChat($request, $chat);
+        $target = $this->messageIn($chat, $message);
+
+        if ($this->isAnswering($chat)) {
+            Inertia::flash('toast', ['type' => 'error', 'message' => __('Wait for the reply to finish (or stop it) first.')]);
+
+            return back();
+        }
+
+        $fromUser = $target->role === 'user';
+
+        Message::query()
+            ->where('chat_id', $chat->id)
+            ->where('id', $fromUser ? '>=' : '>', $target->id)
+            ->delete();
+
+        // The title follows the latest message, unless the user named the chat.
+        $latest = $chat->messages()->where('role', 'user')->reorder('id', 'desc')->value('content');
+
+        if (! $chat->title_locked && is_string($latest)) {
+            $chat->title = Chat::titleFrom($latest);
+        }
+
+        $chat->touch();
+        Cache::forget(self::progressKey($chat));
+
+        if ($fromUser) {
+            Inertia::flash('prompt', $target->content);
+        }
+
+        return to_route('chat.show', $chat->id);
+    }
+
+    /**
+     * Fork: a new chat with this one's messages up to the given message, to
+     * try another direction without losing the original. Forking from one
+     * of the user's messages copies what came before it and puts its text
+     * in the box, like rewind.
+     */
+    public function fork(Request $request, string $chat, string $message): RedirectResponse
+    {
+        $source = $this->ownedChat($request, $chat);
+        $target = $this->messageIn($source, $message);
+        $fromUser = $target->role === 'user';
+
+        $fork = $request->user()->chats()->create([
+            'title' => mb_substr($source->title, 0, 72).' (fork)',
+            'title_locked' => $source->title_locked,
+            'model' => $source->model,
+            'preset_id' => $source->preset_id,
+        ]);
+
+        $source->messages()
+            ->where('id', $fromUser ? '<' : '<=', $target->id)
+            ->get()
+            ->each(fn (Message $m) => $fork->messages()->save($m->replicate(['chat_id'])));
+
+        Inertia::flash('toast', ['type' => 'success', 'message' => __('Forked into a new chat.')]);
+
+        if ($fromUser) {
+            Inertia::flash('prompt', $target->content);
+        }
+
+        return to_route('chat.show', $fork->id);
+    }
+
+    private function messageIn(Chat $chat, string $id): Message
+    {
+        // Only messages of this (already owned) chat are found.
+        return $chat->messages()->findOrFail($id);
+    }
+
+    /**
+     * Whether a reply is being written in this chat right now.
+     */
+    private function isAnswering(Chat $chat): bool
+    {
+        $progress = Cache::get(self::progressKey($chat));
+
+        return is_array($progress) && ($progress['status'] ?? null) === 'running';
     }
 
     /**

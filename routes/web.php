@@ -22,6 +22,8 @@ Route::middleware(['auth', 'verified'])->group(function () {
         ->name('chat.stream');
     Route::post('chat/{chat}/stop', [ChatController::class, 'stop'])->name('chat.stop');
     Route::get('chat/{chat}/progress', [ChatController::class, 'progress'])->name('chat.progress');
+    Route::post('chat/{chat}/messages/{message}/rewind', [ChatController::class, 'rewind'])->name('chat.rewind');
+    Route::post('chat/{chat}/messages/{message}/fork', [ChatController::class, 'fork'])->name('chat.fork');
     Route::get('chat/{chat}', [ChatController::class, 'show'])->name('chat.show');
     Route::patch('chat/{chat}', [ChatController::class, 'update'])->name('chat.update');
     Route::delete('chat/{chat}', [ChatController::class, 'destroy'])->name('chat.destroy');

@@ -65,7 +65,11 @@ errors: fix the cause (e.g. relation generics `@return HasMany<Chat, $this>`,
 - `app/Http/Controllers/ChatController.php`: chat page (`/chat` opens the
   latest chat, `/chat/new` an empty one), History page (`/history`), model
   list, `POST /chat/stream` (NDJSON streaming), `POST /chat/{chat}/stop`,
-  `GET /chat/{chat}/progress`, rename and delete.
+  `GET /chat/{chat}/progress`, rewind and fork
+  (`POST /chat/{chat}/messages/{message}/rewind|fork`), rename and delete.
+  Rewinding to a reply keeps it; rewinding to a user message removes it too
+  and flashes its text as `prompt` for the box. Fork copies the messages
+  into a new chat the same way.
 - `app/Http/Controllers/PresetController.php`: Roles page (CRUD).
 - `app/Http/Controllers/UserPresetController.php`: Users page. User presets
   (name + about) are picked from the chat's "User" menu (remembered per

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { GitBranch, Undo2 } from '@lucide/vue';
 import { computed } from 'vue';
 import { renderMarkdown } from '@/lib/markdown';
 import { cn } from '@/lib/utils';
@@ -8,6 +9,13 @@ const props = defineProps<{
     message: ChatMessage;
     /** Small label under the bubble, e.g. the role name for a greeting. */
     label?: string;
+    /** Show Rewind and Fork (saved messages, while nothing is being written). */
+    actions?: boolean;
+}>();
+
+defineEmits<{
+    rewind: [message: ChatMessage];
+    fork: [message: ChatMessage];
 }>();
 
 const isUser = computed(() => props.message.role === 'user');
@@ -63,54 +71,101 @@ const meta = computed(() => {
         <div
             :class="
                 cn(
-                    'max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed',
-                    isUser
-                        ? 'bg-primary text-primary-foreground'
-                        : 'border border-sidebar-border/70 bg-card dark:border-sidebar-border',
+                    'group flex max-w-[85%] min-w-0 flex-col gap-1',
+                    isUser ? 'items-end' : 'items-start',
                 )
             "
         >
-            <details
-                v-if="message.thinking"
-                :open="thinkingOpen"
-                class="mb-2 text-xs text-muted-foreground"
-            >
-                <summary class="cursor-pointer select-none">
-                    {{ message.content ? 'Thought process' : 'Thinking…' }}
-                </summary>
-                <!-- Capped so long thinking scrolls inside the box instead of pushing the page. -->
-                <p
-                    class="mt-1 max-h-64 overflow-y-auto whitespace-pre-wrap"
-                    v-text="message.thinking"
-                />
-            </details>
-
-            <p v-if="isUser" class="whitespace-pre-wrap">
-                {{ message.content }}
-            </p>
-
-            <div v-else-if="message.content" class="markdown" v-html="html" />
-
-            <p
-                v-else-if="message.streaming && !message.thinking"
-                class="animate-pulse text-muted-foreground"
-            >
-                Waiting for the model…
-            </p>
-
-            <p
-                v-if="meta"
+            <div
                 :class="
                     cn(
-                        'mt-2 text-xs',
+                        'max-w-full rounded-2xl px-4 py-3 text-sm leading-relaxed',
                         isUser
-                            ? 'text-primary-foreground/70'
-                            : 'text-muted-foreground',
+                            ? 'bg-primary text-primary-foreground'
+                            : 'border border-sidebar-border/70 bg-card dark:border-sidebar-border',
                     )
                 "
             >
-                {{ meta }}
-            </p>
+                <details
+                    v-if="message.thinking"
+                    :open="thinkingOpen"
+                    class="mb-2 text-xs text-muted-foreground"
+                >
+                    <summary class="cursor-pointer select-none">
+                        {{ message.content ? 'Thought process' : 'Thinking…' }}
+                    </summary>
+                    <!-- Capped so long thinking scrolls inside the box instead of pushing the page. -->
+                    <p
+                        class="mt-1 max-h-64 overflow-y-auto whitespace-pre-wrap"
+                        v-text="message.thinking"
+                    />
+                </details>
+
+                <p v-if="isUser" class="whitespace-pre-wrap">
+                    {{ message.content }}
+                </p>
+
+                <div
+                    v-else-if="message.content"
+                    class="markdown"
+                    v-html="html"
+                />
+
+                <p
+                    v-else-if="message.streaming && !message.thinking"
+                    class="animate-pulse text-muted-foreground"
+                >
+                    Waiting for the model…
+                </p>
+
+                <p
+                    v-if="meta"
+                    :class="
+                        cn(
+                            'mt-2 text-xs',
+                            isUser
+                                ? 'text-primary-foreground/70'
+                                : 'text-muted-foreground',
+                        )
+                    "
+                >
+                    {{ meta }}
+                </p>
+            </div>
+
+            <!-- Always visible on touch screens; on hover (or keyboard focus)
+             where there's a mouse. -->
+            <div
+                v-if="actions"
+                class="flex gap-1 px-1 text-muted-foreground transition-opacity group-hover:opacity-100 focus-within:opacity-100 [@media(hover:hover)]:opacity-0"
+            >
+                <button
+                    type="button"
+                    class="flex items-center gap-1 rounded-md px-1.5 py-1 text-xs hover:bg-muted hover:text-foreground"
+                    :title="
+                        isUser
+                            ? 'Rewind: delete this message and everything after it, and put its text back in the box'
+                            : 'Rewind: delete everything after this reply'
+                    "
+                    @click="$emit('rewind', message)"
+                >
+                    <Undo2 class="size-3.5" />
+                    Rewind
+                </button>
+                <button
+                    type="button"
+                    class="flex items-center gap-1 rounded-md px-1.5 py-1 text-xs hover:bg-muted hover:text-foreground"
+                    :title="
+                        isUser
+                            ? 'Fork: a new chat with everything before this message, and its text in the box'
+                            : 'Fork: a new chat with everything up to this reply'
+                    "
+                    @click="$emit('fork', message)"
+                >
+                    <GitBranch class="size-3.5" />
+                    Fork
+                </button>
+            </div>
         </div>
     </div>
 </template>

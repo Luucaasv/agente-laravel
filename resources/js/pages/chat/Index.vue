@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Head, Link, router } from '@inertiajs/vue3';
+import { Head, Link, router, usePage } from '@inertiajs/vue3';
 import { Plus, Send, SlidersHorizontal, Square } from '@lucide/vue';
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import ChatController from '@/actions/App/Http/Controllers/ChatController';
@@ -42,6 +42,22 @@ const NO_ROLE = 'none';
 const messages = ref<ChatMessage[]>([...props.messages]);
 const chatId = ref<string | null>(props.chat?.id ?? null);
 const prompt = ref('');
+
+// Rewinding or forking from one of your own messages sends its text back
+// (flashed as "prompt") to be edited and sent again.
+const page = usePage();
+const flashedPrompt = () =>
+    (page.flash as { prompt?: unknown } | undefined)?.prompt;
+
+watch(
+    flashedPrompt,
+    (text) => {
+        if (typeof text === 'string') {
+            prompt.value = text;
+        }
+    },
+    { immediate: true },
+);
 const error = ref('');
 
 const models = ref<OllamaModel[]>([]);
@@ -153,7 +169,8 @@ const pickerSummary = computed(() => {
 const greeting = computed<ChatMessage | null>(() => {
     const text = selectedPreset.value?.greeting?.trim();
 
-    return !chatId.value && messages.value.length === 0 && text
+    // Also for a chat rewound back to the start.
+    return messages.value.length === 0 && text
         ? { id: 'greeting', role: 'assistant', content: text }
         : null;
 });
@@ -436,6 +453,51 @@ function stop(): void {
     void requestStop();
 }
 
+// Saved messages (not the draft or a local copy) can be rewound or forked.
+function isSaved(message: ChatMessage): boolean {
+    return typeof message.id === 'number' && !message.streaming;
+}
+
+function rewind(message: ChatMessage): void {
+    if (!chatId.value || streaming.value) {
+        return;
+    }
+
+    const index = messages.value.indexOf(message);
+    const fromUser = message.role === 'user';
+    const removed = messages.value.length - index - (fromUser ? 0 : 1);
+
+    if (removed === 0) {
+        return; // already the last message
+    }
+
+    const question = fromUser
+        ? `Rewind to before this message? It and ${removed - 1 === 1 ? 'the message' : `the ${removed - 1} messages`} after it will be deleted, and its text goes back in the box.`
+        : `Rewind to this reply? ${removed === 1 ? 'The message' : `The ${removed} messages`} after it will be deleted.`;
+
+    if (!window.confirm(question)) {
+        return;
+    }
+
+    error.value = '';
+    router.post(
+        ChatController.rewind.url({ chat: chatId.value, message: message.id }),
+        {},
+        { preserveScroll: true },
+    );
+}
+
+function fork(message: ChatMessage): void {
+    if (!chatId.value || streaming.value) {
+        return;
+    }
+
+    error.value = '';
+    router.post(
+        ChatController.fork.url({ chat: chatId.value, message: message.id }),
+    );
+}
+
 function onKeydown(event: KeyboardEvent): void {
     // Enter sends, Shift+Enter adds a line. On phones Enter adds a line.
     const touch = window.matchMedia('(pointer: coarse)').matches;
@@ -557,6 +619,9 @@ function onKeydown(event: KeyboardEvent): void {
                     v-for="message in messages"
                     :key="message.id"
                     :message="message"
+                    :actions="!streaming && isSaved(message)"
+                    @rewind="rewind"
+                    @fork="fork"
                 />
             </div>
 

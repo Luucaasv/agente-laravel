@@ -6,6 +6,7 @@ use App\Models\Chat;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request as HttpRequest;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
@@ -296,6 +297,124 @@ class ChatTest extends TestCase
         $this->assertSame(['type' => 'error', 'message' => 'This chat was deleted.'], last($lines));
         $this->assertSame(0, Chat::count());
         $this->assertDatabaseCount('messages', 0);
+    }
+
+    /**
+     * A chat with: greeting, Q1, A1, Q2, A2.
+     *
+     * @return array{0: User, 1: Chat, 2: list<int>}
+     */
+    private function chatWithTwoTurns(): array
+    {
+        $user = User::factory()->create();
+        $chat = $user->chats()->create(['title' => 'Second question', 'model' => 'gemma4-gpu:latest']);
+        $ids = [];
+
+        foreach ([['assistant', 'Ahoy!'], ['user', 'First question'], ['assistant', 'First answer'], ['user', 'Second question'], ['assistant', 'Second answer']] as [$role, $content]) {
+            $ids[] = $chat->messages()->create(['role' => $role, 'content' => $content])->id;
+        }
+
+        return [$user, $chat, $ids];
+    }
+
+    public function test_rewinding_to_a_reply_forgets_what_came_after(): void
+    {
+        [$user, $chat, $ids] = $this->chatWithTwoTurns();
+
+        $this->actingAs($user)
+            ->post(route('chat.rewind', [$chat->id, $ids[2]]))
+            ->assertRedirect(route('chat.show', $chat->id));
+
+        $this->assertSame(['Ahoy!', 'First question', 'First answer'], $chat->messages()->pluck('content')->all());
+        // The title follows the latest message left.
+        $this->assertSame('First question', $chat->fresh()->title);
+    }
+
+    public function test_rewinding_to_your_own_message_puts_it_back_in_the_box(): void
+    {
+        [$user, $chat, $ids] = $this->chatWithTwoTurns();
+
+        $this->actingAs($user)
+            ->followingRedirects()
+            ->post(route('chat.rewind', [$chat->id, $ids[3]]))
+            ->assertInertia(fn ($page) => $page->hasFlash('prompt', 'Second question'));
+
+        $this->assertSame(['Ahoy!', 'First question', 'First answer'], $chat->messages()->pluck('content')->all());
+    }
+
+    public function test_a_chat_rewound_to_the_start_gets_its_greeting_again(): void
+    {
+        $this->fakeOllamaReply();
+        $user = User::factory()->create();
+        $role = $user->presets()->create(['name' => 'Pirate', 'instructions' => 'Talk like a pirate.', 'greeting' => 'Ahoy!']);
+        $chat = $user->chats()->create(['title' => 'Hi', 'model' => 'gemma4-gpu:latest', 'preset_id' => $role->id]);
+        $first = $chat->messages()->create(['role' => 'user', 'content' => 'Hi']);
+        $chat->messages()->create(['role' => 'assistant', 'content' => 'Hello']);
+
+        $this->actingAs($user)->post(route('chat.rewind', [$chat->id, $first->id]));
+        $this->assertSame(0, $chat->messages()->count());
+
+        $this->actingAs($user)->post(route('chat.stream'), [
+            'chat_id' => $chat->id, 'model' => 'gemma4-gpu:latest', 'preset_id' => $role->id, 'message' => 'Hi again',
+        ])->streamedContent();
+
+        $this->assertSame(['Ahoy!', 'Hi again', 'Hello there!'], $chat->messages()->pluck('content')->all());
+    }
+
+    public function test_no_rewinding_while_a_reply_is_being_written(): void
+    {
+        [$user, $chat, $ids] = $this->chatWithTwoTurns();
+        Cache::put("chat:{$chat->id}:progress", ['status' => 'running', 'content' => '', 'thinking' => ''], 60);
+
+        $this->actingAs($user)->post(route('chat.rewind', [$chat->id, $ids[2]]));
+
+        $this->assertSame(5, $chat->messages()->count());
+    }
+
+    public function test_forking_from_a_reply_copies_the_chat_up_to_it(): void
+    {
+        [$user, $chat, $ids] = $this->chatWithTwoTurns();
+        $chat->messages()->find($ids[2])->update(['thinking' => 'Hmm.', 'model' => 'm', 'stats' => ['tokens' => 7]]);
+
+        $response = $this->actingAs($user)->post(route('chat.fork', [$chat->id, $ids[2]]));
+
+        $fork = $user->chats()->whereKeyNot($chat->id)->firstOrFail();
+        $response->assertRedirect(route('chat.show', $fork->id));
+
+        $this->assertSame('Second question (fork)', $fork->title);
+        $this->assertSame(['Ahoy!', 'First question', 'First answer'], $fork->messages()->pluck('content')->all());
+        $copied = $fork->messages()->get()->last();
+        $this->assertSame(['Hmm.', 'm', ['tokens' => 7]], [$copied->thinking, $copied->model, $copied->stats]);
+
+        // The original is untouched.
+        $this->assertSame(5, $chat->messages()->count());
+    }
+
+    public function test_forking_from_your_own_message_puts_it_in_the_box(): void
+    {
+        [$user, $chat, $ids] = $this->chatWithTwoTurns();
+
+        $this->actingAs($user)
+            ->followingRedirects()
+            ->post(route('chat.fork', [$chat->id, $ids[3]]))
+            ->assertInertia(fn ($page) => $page->hasFlash('prompt', 'Second question'));
+
+        $fork = $user->chats()->whereKeyNot($chat->id)->firstOrFail();
+        $this->assertSame(['Ahoy!', 'First question', 'First answer'], $fork->messages()->pluck('content')->all());
+    }
+
+    public function test_other_peoples_chats_cant_be_rewound_or_forked(): void
+    {
+        [, $chat, $ids] = $this->chatWithTwoTurns();
+        [$other, $otherChat] = $this->chatWithTwoTurns();
+
+        $this->actingAs($other)->post(route('chat.rewind', [$chat->id, $ids[2]]))->assertNotFound();
+        $this->actingAs($other)->post(route('chat.fork', [$chat->id, $ids[2]]))->assertNotFound();
+        // A message id from another chat, even through your own chat.
+        $this->actingAs($other)->post(route('chat.rewind', [$otherChat->id, $ids[2]]))->assertNotFound();
+
+        $this->assertSame(5, $chat->messages()->count());
+        $this->assertSame(2, Chat::count());
     }
 
     public function test_blank_and_missing_messages_are_rejected(): void
