@@ -14,6 +14,7 @@ import {
     SheetTrigger,
 } from '@/components/ui/sheet';
 import { csrfFetch, readNdjson } from '@/lib/http';
+import { charactersCutByPaste } from '@/lib/pasteLimit';
 import type {
     ChatMessage,
     ChatSummary,
@@ -487,6 +488,49 @@ function rewind(message: ChatMessage): void {
     );
 }
 
+// The last reply can be regenerated when it answers one of your messages.
+const regenerable = computed(() => {
+    const [before, last] = messages.value.slice(-2);
+
+    return last?.role === 'assistant' && before?.role === 'user'
+        ? { reply: last, question: before }
+        : null;
+});
+
+/**
+ * Regenerate: rewind to the question (which removes it and the reply),
+ * then send it again with the model and role picked now.
+ */
+function regenerate(): void {
+    const target = regenerable.value;
+
+    if (!chatId.value || streaming.value || !target) {
+        return;
+    }
+
+    error.value = '';
+    router.post(
+        ChatController.rewind.url({
+            chat: chatId.value,
+            message: target.question.id,
+        }),
+        {},
+        {
+            preserveScroll: true,
+            onSuccess: () =>
+                void nextTick(() => {
+                    // Refused (e.g. a reply is still running): leave it.
+                    if (messages.value.some((m) => m.id === target.reply.id)) {
+                        return;
+                    }
+
+                    prompt.value = target.question.content;
+                    void send();
+                }),
+        },
+    );
+}
+
 function fork(message: ChatMessage): void {
     if (!chatId.value || streaming.value) {
         return;
@@ -498,7 +542,16 @@ function fork(message: ChatMessage): void {
     );
 }
 
+// How much of a paste didn't fit in the box (its maxlength cuts it).
+const pasteCutOff = ref(0);
+
+function onPaste(event: ClipboardEvent): void {
+    pasteCutOff.value = charactersCutByPaste(event);
+}
+
 function onKeydown(event: KeyboardEvent): void {
+    pasteCutOff.value = 0;
+
     // Enter sends, Shift+Enter adds a line. On phones Enter adds a line.
     const touch = window.matchMedia('(pointer: coarse)').matches;
 
@@ -620,8 +673,10 @@ function onKeydown(event: KeyboardEvent): void {
                     :key="message.id"
                     :message="message"
                     :actions="!streaming && isSaved(message)"
+                    :last="message === regenerable?.reply"
                     @rewind="rewind"
                     @fork="fork"
+                    @regenerate="regenerate"
                 />
             </div>
 
@@ -681,6 +736,15 @@ function onKeydown(event: KeyboardEvent): void {
                     Start a new chat to keep everything in view.
                 </p>
 
+                <p
+                    v-if="pasteCutOff > 0"
+                    class="mb-2 px-1 text-xs text-destructive"
+                >
+                    The pasted text was cut off:
+                    {{ pasteCutOff.toLocaleString() }} characters didn't fit (a
+                    message can be up to 20,000).
+                </p>
+
                 <div
                     class="flex items-end gap-2 rounded-2xl border border-input bg-card p-2 shadow-xs focus-within:ring-[3px] focus-within:ring-ring/50"
                 >
@@ -691,6 +755,7 @@ function onKeydown(event: KeyboardEvent): void {
                         placeholder="Message the model…"
                         class="field-sizing-content max-h-48 min-h-9 flex-1 resize-none bg-transparent px-2 py-1.5 text-sm outline-none placeholder:text-muted-foreground"
                         @keydown="onKeydown"
+                        @paste="onPaste"
                     />
                     <Button
                         type="submit"

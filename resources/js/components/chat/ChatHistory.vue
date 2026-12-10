@@ -6,10 +6,31 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import type { ChatSummary } from '@/types/chat';
 
-defineProps<{
+const props = defineProps<{
     chats: ChatSummary[];
     currentId?: string | null;
+    /** The History search, if any: matches are highlighted. */
+    search?: string;
 }>();
+
+/** The text split around (case-insensitive) matches of the search. */
+function parts(text: string): { text: string; hit: boolean }[] {
+    const search = props.search?.trim();
+
+    if (!search) {
+        return [{ text, hit: false }];
+    }
+
+    const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+    return text
+        .split(new RegExp(`(${escaped})`, 'gi'))
+        .filter((piece) => piece !== '')
+        .map((piece) => ({
+            text: piece,
+            hit: piece.toLowerCase() === search.toLowerCase(),
+        }));
+}
 
 function rename(chat: ChatSummary): void {
     const title = window.prompt('Rename chat', chat.title)?.trim();
@@ -51,7 +72,11 @@ function when(iso: string | null): string {
         </Button>
 
         <p v-if="!chats.length" class="px-2 py-4 text-sm text-muted-foreground">
-            No saved chats yet.
+            {{
+                search?.trim()
+                    ? `No chats contain “${search.trim()}”.`
+                    : 'No saved chats yet.'
+            }}
         </p>
 
         <ul class="flex flex-col gap-1">
@@ -70,7 +95,34 @@ function when(iso: string | null): string {
                     :href="ChatController.show.url(chat.id)"
                     class="min-w-0 flex-1 px-2 py-1.5"
                 >
-                    <span class="block truncate text-sm">{{ chat.title }}</span>
+                    <span class="block truncate text-sm"
+                        ><template
+                            v-for="(piece, i) in parts(chat.title)"
+                            :key="i"
+                            ><mark
+                                v-if="piece.hit"
+                                class="rounded-sm bg-amber-200 text-inherit dark:bg-amber-500/40"
+                                >{{ piece.text }}</mark
+                            ><template v-else>{{
+                                piece.text
+                            }}</template></template
+                        ></span
+                    >
+                    <span
+                        v-if="chat.match"
+                        class="mt-0.5 line-clamp-2 block text-xs text-muted-foreground"
+                        ><template
+                            v-for="(piece, i) in parts(chat.match)"
+                            :key="i"
+                            ><mark
+                                v-if="piece.hit"
+                                class="rounded-sm bg-amber-200 text-foreground dark:bg-amber-500/40"
+                                >{{ piece.text }}</mark
+                            ><template v-else>{{
+                                piece.text
+                            }}</template></template
+                        ></span
+                    >
                     <span class="block text-xs text-muted-foreground">{{
                         when(chat.updated_at)
                     }}</span>

@@ -69,7 +69,9 @@ errors: fix the cause (e.g. relation generics `@return HasMany<Chat, $this>`,
   (`POST /chat/{chat}/messages/{message}/rewind|fork`), rename and delete.
   Rewinding to a reply keeps it; rewinding to a user message removes it too
   and flashes its text as `prompt` for the box. Fork copies the messages
-  into a new chat the same way.
+  into a new chat the same way. Regenerate (client-only) is a rewind to the
+  last question followed by sending it again. `/history?q=` searches titles
+  and message text (LIKE with `ESCAPE`) and returns a `match` snippet.
 - `app/Http/Controllers/PresetController.php`: Roles page (CRUD).
 - `app/Http/Controllers/UserPresetController.php`: Users page. User presets
   (name + about) are picked from the chat's "User" menu (remembered per
@@ -89,7 +91,11 @@ errors: fix the cause (e.g. relation generics `@return HasMany<Chat, $this>`,
   `resources/js/pages/history/Index.vue`, `resources/js/pages/roles/Index.vue`,
   `resources/js/pages/users/Index.vue`, `resources/js/components/chat/*`,
   `resources/js/lib/http.ts` (`csrfFetch`, `readNdjson`),
-  `resources/js/lib/markdown.ts` (marked + DOMPurify), `resources/js/types/chat.ts`.
+  `resources/js/lib/markdown.ts` (marked + DOMPurify), `resources/js/types/chat.ts`,
+  `resources/js/components/CountedTextarea.vue` (counter, paste-cut-off
+  warning, "Use template"; templates in `resources/js/lib/templates.ts`),
+  `resources/js/lib/clipboard.ts` (falls back to `execCommand('copy')`:
+  the phone's plain-HTTP page has no Clipboard API).
 - Tests: `tests/Feature/ChatTest.php`, `tests/Feature/RolesTest.php`,
   `tests/Unit/SystemPromptTest.php`. Ollama is faked with `Http::fake()`.
 
@@ -132,5 +138,4 @@ errors: fix the cause (e.g. relation generics `@return HasMany<Chat, $this>`,
 
 ## Not done yet (second pass)
 
-Images/vision switching, "Use template" buttons and paste warnings (as in
-Agente 2.0).
+Images/vision switching (as in Agente 2.0).

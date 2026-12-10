@@ -3,6 +3,7 @@ import { Head, router, useForm } from '@inertiajs/vue3';
 import { Plus } from '@lucide/vue';
 import { computed, ref, watch } from 'vue';
 import PresetController from '@/actions/App/Http/Controllers/PresetController';
+import CountedTextarea from '@/components/CountedTextarea.vue';
 import Heading from '@/components/Heading.vue';
 import ImportFromAgente from '@/components/ImportFromAgente.vue';
 import InputError from '@/components/InputError.vue';
@@ -89,12 +90,14 @@ const fields = [
         label: 'Instructions',
         rows: 6,
         placeholder: 'Who the model should be and how it should answer.',
+        template: 'role',
     },
     {
         key: 'context',
         label: 'Context (optional)',
         rows: 4,
         placeholder: 'Background notes, rules or facts to keep in mind.',
+        template: undefined,
     },
     {
         key: 'greeting',
@@ -102,11 +105,9 @@ const fields = [
         rows: 3,
         placeholder:
             "The model's first message when a new chat starts with this role.",
+        template: undefined,
     },
 ] as const;
-
-const textareaClass =
-    'w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:bg-input/30';
 </script>
 
 <template>
@@ -171,24 +172,18 @@ const textareaClass =
                 </div>
             </div>
 
-            <div v-for="field in fields" :key="field.key" class="grid gap-2">
-                <Label :for="field.key">{{ field.label }}</Label>
-                <textarea
-                    :id="field.key"
-                    v-model="form[field.key]"
-                    :rows="field.rows"
-                    :maxlength="LIMITS[field.key]"
-                    :placeholder="field.placeholder"
-                    :class="textareaClass"
-                />
-                <div class="flex justify-between text-xs text-muted-foreground">
-                    <InputError :message="form.errors[field.key]" />
-                    <span class="ml-auto"
-                        >{{ form[field.key].length.toLocaleString() }} /
-                        {{ LIMITS[field.key].toLocaleString() }}</span
-                    >
-                </div>
-            </div>
+            <CountedTextarea
+                v-for="field in fields"
+                :id="field.key"
+                :key="field.key"
+                v-model="form[field.key]"
+                :label="field.label"
+                :rows="field.rows"
+                :maxlength="LIMITS[field.key]"
+                :placeholder="field.placeholder"
+                :error="form.errors[field.key]"
+                :template="field.template"
+            />
 
             <div class="flex items-center gap-3">
                 <Button type="submit" :disabled="form.processing">Save</Button>

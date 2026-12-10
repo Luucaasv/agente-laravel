@@ -3,6 +3,7 @@ import { Head, router, useForm } from '@inertiajs/vue3';
 import { Plus } from '@lucide/vue';
 import { computed, ref, watch } from 'vue';
 import UserPresetController from '@/actions/App/Http/Controllers/UserPresetController';
+import CountedTextarea from '@/components/CountedTextarea.vue';
 import Heading from '@/components/Heading.vue';
 import ImportFromAgente from '@/components/ImportFromAgente.vue';
 import InputError from '@/components/InputError.vue';
@@ -76,9 +77,6 @@ function remove(): void {
         });
     }
 }
-
-const textareaClass =
-    'w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:bg-input/30';
 </script>
 
 <template>
@@ -143,24 +141,16 @@ const textareaClass =
                 </div>
             </div>
 
-            <div class="grid gap-2">
-                <Label for="about">About (optional)</Label>
-                <textarea
-                    id="about"
-                    v-model="form.about"
-                    rows="7"
-                    :maxlength="LIMITS.about"
-                    placeholder="Where they live, what they like, and how they want answers (language, length, tone)."
-                    :class="textareaClass"
-                />
-                <div class="flex justify-between text-xs text-muted-foreground">
-                    <InputError :message="form.errors.about" />
-                    <span class="ml-auto"
-                        >{{ form.about.length.toLocaleString() }} /
-                        {{ LIMITS.about.toLocaleString() }}</span
-                    >
-                </div>
-            </div>
+            <CountedTextarea
+                id="about"
+                v-model="form.about"
+                label="About (optional)"
+                :rows="7"
+                :maxlength="LIMITS.about"
+                placeholder="Where they live, what they like, and how they want answers (language, length, tone)."
+                :error="form.errors.about"
+                template="about"
+            />
 
             <div class="flex items-center gap-3">
                 <Button type="submit" :disabled="form.processing">Save</Button>

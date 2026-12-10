@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { GitBranch, Undo2 } from '@lucide/vue';
-import { computed } from 'vue';
+import { Check, Copy, GitBranch, RotateCcw, Undo2 } from '@lucide/vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { copyText } from '@/lib/clipboard';
 import { renderMarkdown } from '@/lib/markdown';
 import { cn } from '@/lib/utils';
 import type { ChatMessage } from '@/types/chat';
@@ -11,11 +12,14 @@ const props = defineProps<{
     label?: string;
     /** Show Rewind and Fork (saved messages, while nothing is being written). */
     actions?: boolean;
+    /** The chat's last reply: offers Regenerate instead of Rewind. */
+    last?: boolean;
 }>();
 
 defineEmits<{
     rewind: [message: ChatMessage];
     fork: [message: ChatMessage];
+    regenerate: [message: ChatMessage];
 }>();
 
 const isUser = computed(() => props.message.role === 'user');
@@ -24,6 +28,63 @@ const html = computed(() => renderMarkdown(props.message.content));
 // Thinking stays open while the model is still only thinking.
 const thinkingOpen = computed(
     () => !!props.message.streaming && !props.message.content,
+);
+
+// Copy the whole message (as Markdown, the way the model wrote it).
+const copied = ref(false);
+
+async function copyMessage(): Promise<void> {
+    if (await copyText(props.message.content)) {
+        copied.value = true;
+        window.setTimeout(() => (copied.value = false), 1500);
+    }
+}
+
+// A "Copy" button on each code block of a finished reply. The rendered
+// Markdown is replaced whenever it changes, so the buttons are added again.
+const markdownEl = ref<HTMLElement | null>(null);
+
+function addCodeButtons(): void {
+    if (props.message.streaming || !markdownEl.value) {
+        return;
+    }
+
+    for (const pre of markdownEl.value.querySelectorAll('pre')) {
+        if (pre.parentElement?.classList.contains('code-block')) {
+            continue;
+        }
+
+        const wrapper = document.createElement('div');
+        wrapper.className = 'code-block';
+        pre.replaceWith(wrapper);
+        wrapper.appendChild(pre);
+
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'code-copy';
+        button.textContent = 'Copy';
+        button.dataset.copyCode = '';
+        wrapper.appendChild(button);
+    }
+}
+
+async function onMarkdownClick(event: MouseEvent): Promise<void> {
+    const button = (event.target as HTMLElement).closest<HTMLButtonElement>(
+        '[data-copy-code]',
+    );
+    const code = button?.parentElement?.querySelector('pre')?.textContent;
+
+    if (button && code != null && (await copyText(code))) {
+        button.textContent = 'Copied';
+        window.setTimeout(() => (button.textContent = 'Copy'), 1500);
+    }
+}
+
+onMounted(addCodeButtons);
+watch(
+    () => [html.value, props.message.streaming],
+    () => void nextTick(addCodeButtons),
+    { flush: 'post' },
 );
 
 const meta = computed(() => {
@@ -107,7 +168,9 @@ const meta = computed(() => {
 
                 <div
                     v-else-if="message.content"
+                    ref="markdownEl"
                     class="markdown"
+                    @click="onMarkdownClick"
                     v-html="html"
                 />
 
@@ -136,10 +199,31 @@ const meta = computed(() => {
             <!-- Always visible on touch screens; on hover (or keyboard focus)
              where there's a mouse. -->
             <div
-                v-if="actions"
+                v-if="!message.streaming && message.content"
                 class="flex gap-1 px-1 text-muted-foreground transition-opacity group-hover:opacity-100 focus-within:opacity-100 [@media(hover:hover)]:opacity-0"
             >
                 <button
+                    type="button"
+                    class="flex items-center gap-1 rounded-md px-1.5 py-1 text-xs hover:bg-muted hover:text-foreground"
+                    title="Copy this message"
+                    @click="copyMessage"
+                >
+                    <Check v-if="copied" class="size-3.5" />
+                    <Copy v-else class="size-3.5" />
+                    {{ copied ? 'Copied' : 'Copy' }}
+                </button>
+                <button
+                    v-if="actions && last && !isUser"
+                    type="button"
+                    class="flex items-center gap-1 rounded-md px-1.5 py-1 text-xs hover:bg-muted hover:text-foreground"
+                    title="Regenerate: ask again for a new reply, with the model and role picked now"
+                    @click="$emit('regenerate', message)"
+                >
+                    <RotateCcw class="size-3.5" />
+                    Regenerate
+                </button>
+                <button
+                    v-if="actions && !(last && !isUser)"
                     type="button"
                     class="flex items-center gap-1 rounded-md px-1.5 py-1 text-xs hover:bg-muted hover:text-foreground"
                     :title="
@@ -153,6 +237,7 @@ const meta = computed(() => {
                     Rewind
                 </button>
                 <button
+                    v-if="actions"
                     type="button"
                     class="flex items-center gap-1 rounded-md px-1.5 py-1 text-xs hover:bg-muted hover:text-foreground"
                     :title="
@@ -210,6 +295,23 @@ const meta = computed(() => {
     border-radius: 0.5em;
     background: var(--muted);
     margin: 0.6em 0;
+}
+.markdown :deep(.code-block) {
+    position: relative;
+}
+.markdown :deep(.code-copy) {
+    position: absolute;
+    top: 0.4em;
+    right: 0.4em;
+    padding: 0.15em 0.5em;
+    border-radius: 0.3em;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--muted-foreground);
+    font-size: 0.75rem;
+}
+.markdown :deep(.code-copy:hover) {
+    color: var(--foreground);
 }
 .markdown :deep(pre code) {
     padding: 0;

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { Form, Head, usePage } from '@inertiajs/vue3';
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import ProfileController from '@/actions/App/Http/Controllers/Settings/ProfileController';
+import CountedTextarea from '@/components/CountedTextarea.vue';
 import DeleteUser from '@/components/DeleteUser.vue';
 import Heading from '@/components/Heading.vue';
 import InputError from '@/components/InputError.vue';
@@ -23,6 +24,9 @@ defineOptions({
 
 const page = usePage();
 const user = computed(() => page.props.auth.user);
+
+// Kept here for the counter and "Use template"; sent by its name="about".
+const about = ref((user.value.about as string | null) ?? '');
 </script>
 
 <template>
@@ -71,19 +75,17 @@ const user = computed(() => page.props.auth.user);
                 <InputError class="mt-2" :message="errors.email" />
             </div>
 
-            <div class="grid gap-2">
-                <Label for="about">About me (optional)</Label>
-                <textarea
-                    id="about"
-                    name="about"
-                    rows="6"
-                    maxlength="4000"
-                    :value="(user.about as string | null) ?? ''"
-                    placeholder="Where you live, what you do, your interests, and how you like answers (language, length, tone). The model sees this in every chat."
-                    class="mt-1 block w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:bg-input/30"
-                />
-                <InputError class="mt-2" :message="errors.about" />
-            </div>
+            <CountedTextarea
+                id="about"
+                v-model="about"
+                name="about"
+                label="About me (optional)"
+                :rows="6"
+                :maxlength="4000"
+                placeholder="Where you live, what you do, your interests, and how you like answers (language, length, tone). The model sees this in every chat."
+                :error="errors.about"
+                template="about"
+            />
 
             <div class="flex items-center gap-4">
                 <Button :disabled="processing" data-test="update-profile-button"

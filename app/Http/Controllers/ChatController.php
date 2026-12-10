@@ -42,13 +42,57 @@ class ChatController extends Controller
     }
 
     /**
-     * The History page: every chat, newest first.
+     * The History page: every chat, newest first. With ?q=, only chats whose
+     * title or messages contain it, each with a snippet of the first match.
      */
     public function history(Request $request): Response
     {
+        $request->validate(['q' => ['nullable', 'string', 'max:200']]);
+        $search = trim($request->string('q')->toString());
+
+        if ($search === '') {
+            return Inertia::render('history/Index', [
+                'chats' => $this->chatsOf($request->user())->map(fn (Chat $c) => $this->chatSummary($c)),
+                'search' => '',
+            ]);
+        }
+
+        // LIKE with its wildcards escaped, so "50%" or "a_b" match literally.
+        $pattern = '%'.addcslashes($search, '\\%_').'%';
+        $like = "LIKE ? ESCAPE '\\'";
+
+        $chats = $request->user()->chats()
+            ->where(fn ($query) => $query
+                ->whereRaw("title {$like}", [$pattern])
+                ->orWhereHas('messages', fn ($m) => $m->whereRaw("content {$like}", [$pattern])))
+            ->latest('updated_at')
+            ->limit(100)
+            ->get(['id', 'title', 'updated_at']);
+
         return Inertia::render('history/Index', [
-            'chats' => $this->chatsOf($request->user())->map(fn (Chat $c) => $this->chatSummary($c)),
+            'chats' => $chats->map(function (Chat $chat) use ($like, $pattern, $search) {
+                $content = $chat->messages()->whereRaw("content {$like}", [$pattern])->value('content');
+
+                return [
+                    ...$this->chatSummary($chat),
+                    'match' => is_string($content) ? self::snippet($content, $search) : null,
+                ];
+            }),
+            'search' => $search,
         ]);
+    }
+
+    /**
+     * About 140 characters of text around the first place it contains $search.
+     */
+    private static function snippet(string $text, string $search): string
+    {
+        $text = trim(preg_replace('/\s+/u', ' ', $text) ?? '');
+        $at = mb_stripos($text, $search);
+        $start = max(0, ($at === false ? 0 : $at) - 50);
+        $piece = mb_substr($text, $start, 140);
+
+        return ($start > 0 ? '…' : '').$piece.($start + 140 < mb_strlen($text) ? '…' : '');
     }
 
     public function show(Request $request, string $chat): Response

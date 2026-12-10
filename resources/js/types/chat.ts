@@ -4,6 +4,8 @@ export type ChatSummary = {
     model: string;
     preset_id: number | null;
     updated_at: string | null;
+    /** On a History search: text around the first message that matched. */
+    match?: string | null;
 };
 
 export type MessageStats = {

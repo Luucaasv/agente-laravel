@@ -417,6 +417,63 @@ class ChatTest extends TestCase
         $this->assertSame(2, Chat::count());
     }
 
+    public function test_history_search_finds_titles_and_messages(): void
+    {
+        $user = User::factory()->create();
+        $trip = $user->chats()->create(['title' => 'Trip to Lisbon', 'model' => 'm']);
+        $soup = $user->chats()->create(['title' => 'Dinner', 'model' => 'm']);
+        $soup->messages()->create(['role' => 'user', 'content' => 'How long should a pumpkin SOUP simmer?']);
+        $user->chats()->create(['title' => 'Unrelated', 'model' => 'm']);
+        User::factory()->create()->chats()->create(['title' => 'Soup, not mine', 'model' => 'm']);
+
+        $this->actingAs($user)->get(route('history.index', ['q' => 'lisbon']))
+            ->assertInertia(fn ($page) => $page
+                ->where('search', 'lisbon')
+                ->has('chats', 1)
+                ->where('chats.0.id', $trip->id)
+                ->where('chats.0.match', null));
+
+        $this->actingAs($user)->get(route('history.index', ['q' => 'soup']))
+            ->assertInertia(fn ($page) => $page
+                ->has('chats', 1)
+                ->where('chats.0.id', $soup->id)
+                ->where('chats.0.match', 'How long should a pumpkin SOUP simmer?'));
+
+        // No search: everything.
+        $this->actingAs($user)->get(route('history.index'))
+            ->assertInertia(fn ($page) => $page->has('chats', 3)->where('search', ''));
+    }
+
+    public function test_history_search_treats_wildcards_literally(): void
+    {
+        $user = User::factory()->create();
+        $user->chats()->create(['title' => 'Save 50% now', 'model' => 'm']);
+        $user->chats()->create(['title' => 'Save 50 dollars', 'model' => 'm']);
+        $user->chats()->create(['title' => 'snake_case names', 'model' => 'm']);
+        $user->chats()->create(['title' => 'snakeXcase names', 'model' => 'm']);
+
+        $this->actingAs($user)->get(route('history.index', ['q' => '50%']))
+            ->assertInertia(fn ($page) => $page->has('chats', 1)->where('chats.0.title', 'Save 50% now'));
+
+        $this->actingAs($user)->get(route('history.index', ['q' => 'snake_case']))
+            ->assertInertia(fn ($page) => $page->has('chats', 1)->where('chats.0.title', 'snake_case names'));
+    }
+
+    public function test_history_search_shows_text_around_a_match_in_a_long_message(): void
+    {
+        $user = User::factory()->create();
+        $chat = $user->chats()->create(['title' => 'Long', 'model' => 'm']);
+        $chat->messages()->create(['role' => 'assistant', 'content' => str_repeat('filler ', 50).'the needle is here '.str_repeat('more ', 50)]);
+
+        $this->actingAs($user)->get(route('history.index', ['q' => 'needle']))
+            ->assertInertia(function ($page) {
+                $page->where('chats.0.match', function (string $match) {
+                    return str_starts_with($match, '…') && str_ends_with($match, '…')
+                        && str_contains($match, 'the needle is here') && mb_strlen($match) <= 142;
+                });
+            });
+    }
+
     public function test_blank_and_missing_messages_are_rejected(): void
     {
         $user = User::factory()->create();
